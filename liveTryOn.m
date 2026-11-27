@@ -1,7 +1,4 @@
 function liveTryOn(seconds)
-% Capture webcam frames and apply lipstick and glasses (FR13).
-% Usage: liveTryOn(30). Close the window to stop.
-% Requires MATLAB USB Webcams support; automatic detection uses Computer Vision Toolbox.
 if nargin < 1, seconds = 30; end
 cam = webcam;
 catalog = productCatalog();
