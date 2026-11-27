@@ -1,8 +1,4 @@
 function s = qualityMetrics(original, processed, face)
-% Measure changed-pixel ratio, PSNR, face SSIM and face correlation (FR15).
-% changedPixelRatio: pixels with any channel difference > 0.03, in [0,1].
-% SSIM and correlation describe image similarity, NOT biometric identity.
-% Return NaN for SSIM if the toolbox function is unavailable.
 difference = abs(original - processed);
 s.changedPixelRatio = mean(reshape(max(difference, [], 3) > 0.03, [], 1));
 mse = mean(difference(:).^2);
