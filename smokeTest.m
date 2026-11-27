@@ -1,8 +1,4 @@
 function smokeTest()
-% Test the processing pipeline without a camera, dialogs or figures.
-% Uses the bundled sample and a supplied face box, so Computer Vision
-% Toolbox is not needed. Image Processing Toolbox is still required.
-% GNU Octave users: load the image package first with pkg load image.
 root = fileparts(mfilename('fullpath'));
 img = im2double(imread(fullfile(root, 'sample.jpg')));
 scale = 800 / max(size(img,1), size(img,2));
