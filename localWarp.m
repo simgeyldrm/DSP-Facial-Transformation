@@ -1,9 +1,4 @@
 function out = localWarp(img, center, displacement, r)
-% Move image content around center by displacement = [dx dy] (FR4).
-% Falloff f(d) = max(0, 1-d^2/r^2)^2; unchanged outside radius r.
-% Clamp displacement magnitude to half the radius to limit artifacts.
-% Use backward mapping with interp2 linear interpolation; retain original
-% pixels when mapped coordinates fall outside the image.
 out = img;
 [H, W, C] = size(img);
 
