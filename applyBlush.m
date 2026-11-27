@@ -1,6 +1,4 @@
 function out = applyBlush(img, face, color, strength)
-% Apply soft Gaussian blush to cheek reference points.
-% Restrict the effect to a smoothed YCbCr skin mask.
 [H, W, ~] = size(img);
 [X, Y] = meshgrid(1:W, 1:H);
 sigma = 0.07 * face.box(3);
