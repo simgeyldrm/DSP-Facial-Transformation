@@ -1,6 +1,4 @@
 function out = applyEyeshadow(img, face, color, strength)
-% Apply a blurred multiply-blended eyeshadow layer above the eyes (FR8).
-% Subtract the eye itself from the eyelid region.
 [H, W, ~] = size(img);
 [~, Y] = meshgrid(1:W, 1:H);
 mask = false(H, W);
