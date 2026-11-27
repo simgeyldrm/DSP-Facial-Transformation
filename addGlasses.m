@@ -1,6 +1,4 @@
 function out = addGlasses(img, face, frameColor, lensColor)
-% Draw virtual glasses scaled to the distance between eye centers (FR11).
-% Circular lenses, a bridge and temples are generated as pixel masks.
 [H, W, ~] = size(img);
 [X, Y] = meshgrid(1:W, 1:H);
 g1 = face.points.leftEye;  g2 = face.points.rightEye;
