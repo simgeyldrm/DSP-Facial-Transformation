@@ -1,8 +1,4 @@
 function out = rejuvenateFace(img, face, amount)
-% Create a simple rejuvenation effect, amount in [0,1] (FR5).
-% Smooth skin using a Gaussian base plus some retained high-frequency detail.
-% Brighten skin slightly, enlarge the eyes and slim the lower face.
-% This is an illustrative effect, not a prediction of a real younger face.
 [H, W, ~] = size(img);
 x = face.box(1); y = face.box(2); w = face.box(3); h = face.box(4);
 
