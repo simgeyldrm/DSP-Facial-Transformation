@@ -1,6 +1,4 @@
 function [out, alpha] = recolorHair(img, face, color, strength)
-% Recolor estimated hair while retaining relative brightness (FR10).
-% Blend target RGB color scaled by hair luminance into the original image.
 alpha = hairMask(img, face) * strength;
 out = img;
 total = sum(alpha(:));
