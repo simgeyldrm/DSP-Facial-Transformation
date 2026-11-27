@@ -1,6 +1,4 @@
 function k = productCatalog()
-% Return a small local catalog of virtual shades and glasses (FR12).
-% Colors are RGB triplets in [0,1]. No checkout or external store is included.
 k.lipstick = struct( ...
     'name',   {'Classic Red', 'Nude Pink', 'Burgundy', 'Coral'}, ...
     'color', {[0.72 0.10 0.15], [0.80 0.50 0.52], [0.42 0.06 0.14], [0.93 0.42 0.36]});
