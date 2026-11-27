@@ -1,10 +1,4 @@
 function out = transformFace(img, face, settings)
-% Apply reference-point-based local transformations (FR4, FR6).
-% settings.smile: pull mouth corners upward and outward.
-% settings.browRaise: move points above each eye upward.
-% settings.eyeSize: magnify eye regions.
-% settings.faceSlim: move the lower jaw sides inward.
-% All settings use 0..1; missing settings are skipped.
 out = img;
 w = face.box(3);  h = face.box(4);
 x = face.box(1);  y = face.box(2);
