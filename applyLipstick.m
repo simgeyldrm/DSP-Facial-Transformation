@@ -1,10 +1,4 @@
 function [out, alpha] = applyLipstick(img, face, color, strength)
-% Detect lips and apply a texture-preserving color transfer (FR8).
-% 1. Compute (R-G)/(R+G) inside a mouth ellipse, then normalize.
-% 2. Find the Otsu threshold maximizing between-class variance.
-% 3. Keep large components, apply morphology and complete the convex hull.
-% 4. Use an approximate ellipse if detection fails; soften mask edges.
-% The local otsuThreshold function exposes the histogram method step by step.
 [H, W, ~] = size(img);
 a = face.mouth;
 m = face.points.mouthCenter;
