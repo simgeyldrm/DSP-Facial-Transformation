@@ -1,8 +1,3 @@
-% FACIAL TRANSFORMATION AND VIRTUAL TRY-ON - MATLAB DEMO
-% Open this folder in MATLAB, then type main or click Run.
-% Required: Image Processing Toolbox.
-% Optional: Computer Vision Toolbox for detection, USB Webcams support for camera.
-% Cancel the image chooser to use sample.jpg. Results are saved as PNG files.
 clear; clc; close all;
 
 %% 1) LOAD PHOTO (FR1)
