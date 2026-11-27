@@ -1,11 +1,4 @@
 function alpha = hairMask(img, face)
-% Estimate a soft hair mask using classical color segmentation (FR9).
-% 1. Sample hair color immediately above the forehead in YCbCr space.
-% 2. Select similar colors; reduce the influence of brightness variations.
-% 3. Exclude the corner-estimated background and a face-skin ellipse.
-% 4. Clean with morphology and keep components connected to the sample.
-% Works best on frontal portraits with visible hair and a distinct background.
-% This is not a learned segmentation model or a hairstyle replacement.
 [H, W, ~] = size(img);
 x = face.box(1); y = face.box(2); w = face.box(3); h = face.box(4);
 
