@@ -1,10 +1,4 @@
 function out = ageFace(img, face, amount)
-% Create a simple illustrative aging effect, amount in [0,1] (FR5).
-% 1. Amplify high-frequency texture in the face area.
-% 2. Add soft forehead lines and nasolabial lines.
-% 3. Desaturate colors and lighten estimated hair toward gray.
-% 4. Move small jaw regions downward using a smooth local warp.
-% This is not a trained aging model and does not predict a specific age.
 [H, W, ~] = size(img);
 x = face.box(1); y = face.box(2); w = face.box(3); h = face.box(4);
 [X, Y] = meshgrid(1:W, 1:H);
