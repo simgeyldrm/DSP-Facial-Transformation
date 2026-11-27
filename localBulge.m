@@ -1,8 +1,4 @@
 function out = localBulge(img, center, r, s)
-% Enlarge (s>0) or shrink (s<0) a circular region (FR4).
-% Clamp s to [-0.5,0.5]. Eye enlargement typically uses s around 0.2.
-% Source = center + (pixel-center)*(1-s*f(d)); f(d)=(1-d^2/r^2)^2.
-out = img;
 s = min(max(s, -0.5), 0.5);
 [H, W, C] = size(img);
 x1 = max(1, floor(center(1) - r));  x2 = min(W, ceil(center(1) + r));
