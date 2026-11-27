@@ -1,13 +1,4 @@
 function face = detectFace(img, manualBox, silent)
-% Find the largest face and eye/nose/mouth regions (FR2, FR3).
-% Usage: face = detectFace(img) for automatic detection.
-%        face = detectFace(img, [x y width height]) for a supplied box.
-%        face = detectFace(img, [], true) returns [] on failure (webcam).
-% Uses vision.CascadeObjectDetector; manual selection if unavailable.
-% Regions fall back to face proportions when a part detector fails.
-% face.box and region boxes use [x y width height].
-% face.points contains 10 box-derived reference points, not dense landmarks.
-% left/right refer to image coordinates. Only the largest face is edited.
 
 if nargin < 2, manualBox = []; end
 if nargin < 3, silent = false; end
