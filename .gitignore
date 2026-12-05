@@ -1,0 +1,36 @@
+# Python & uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+build/
+dist/
+wheels/
+
+# Testing & linting caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Application & legacy outputs
+results/
+test_results/
+exports/
+private_images/
+
+# Secrets & local credentials
+.env
+.env.*
+*.pem
+*.key
+*.secret
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
