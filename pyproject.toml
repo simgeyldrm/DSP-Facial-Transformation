@@ -1,0 +1,41 @@
+[project]
+name = "dsp-facial-studio"
+version = "0.1.0"
+description = "Mathematically explainable cross-platform Digital Signal Processing facial transformation and virtual try-on studio."
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "numpy>=2.0,<3.0",
+    "scipy>=1.14,<2.0",
+    "opencv-python>=4.10,<5.0",
+    "PySide6>=6.7,<7.0",
+    "pyqtgraph>=0.13.7,<1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<9.0",
+    "ruff>=0.8,<1.0",
+]
+
+[project.scripts]
+dsp-facial-studio = "dsp_facial_studio.app:main"
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dsp_facial_studio"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-v"
