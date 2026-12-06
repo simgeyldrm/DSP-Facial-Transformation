@@ -1,4 +1,4 @@
-"""DSP Facial Studio — Phase 1 DSP Laboratory + Phase 2 Geometry & Segmentation Inspector."""
+"""DSP Facial Studio desktop application and headless DSP diagnostics."""
 
 from __future__ import annotations
 
@@ -6,9 +6,11 @@ import argparse
 import math
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from scipy.fft import fft2, fftshift
@@ -32,6 +34,9 @@ from dsp_facial_studio.vision.inspector import (
     ProviderChoice,
     render_inspection_overlay,
 )
+
+if TYPE_CHECKING:
+    from dsp_facial_studio.still_session import StillImageSession
 
 FilterMode = Literal["gaussian", "high_pass", "high_boost"]
 
@@ -162,16 +167,17 @@ def _fmt_db(value: float) -> str:
 
 
 def create_main_window(
-    engine: VerticalSliceEngine,
+    engine: VerticalSliceEngine | None = None,
     inspector_engine: GeometryInspectorEngine | None = None,
     *,
     enable_onnx: bool = False,
+    initial_still_path: Path | None = None,
+    still_session_factory: Callable[[], StillImageSession] | None = None,
 ):
-    """Build the PySide6 + PyQtGraph tabbed window (DSP Lab + Geometry/Segmentation Inspector)."""
+    """Build the shared desktop window while retaining the existing scientific workspaces."""
     import pyqtgraph as pg
-    from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+    from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import (
-        QCheckBox,
         QComboBox,
         QFileDialog,
         QHBoxLayout,
@@ -185,89 +191,114 @@ def create_main_window(
         QWidget,
     )
 
+    from dsp_facial_studio.studio_science import ScienceLane, ScienceRequest
+    from dsp_facial_studio.studio_theme import (
+        STUDIO_STYLE,
+        StudioCheckBox,
+        configure_offscreen_fonts,
+        live_placeholder,
+    )
+    from dsp_facial_studio.studio_workspace import StillStudio
+
+    configure_offscreen_fonts()
     pg.setConfigOptions(imageAxisOrder="row-major", antialias=True)
 
-    if inspector_engine is None:
-        sample = engine.image_path if engine.image_path is not None else default_sample_path()
-        inspector_engine = GeometryInspectorEngine(image_path=sample, enable_onnx=enable_onnx)
-
-    class _InspectSignals(QObject):
-        completed = Signal(int, int, object, str)
-
-    class _InspectTask(QRunnable):
-        def __init__(
-            self,
-            request_id: int,
-            insp_engine: GeometryInspectorEngine,
-            snapshot: np.ndarray,
-            provider: ProviderChoice,
-            manual_box: tuple[float, float, float, float] | None,
-            mask_selection: MaskSelection,
-            mask_opacity: float,
-            show_bbox: bool,
-            show_landmarks: bool,
-            show_contours: bool,
-            overlay_revision: int,
-        ) -> None:
-            super().__init__()
-            self.request_id = request_id
-            self.insp_engine = insp_engine
-            self.snapshot = snapshot
-            self.provider = provider
-            self.manual_box = manual_box
-            self.mask_selection = mask_selection
-            self.mask_opacity = mask_opacity
-            self.show_bbox = show_bbox
-            self.show_landmarks = show_landmarks
-            self.show_contours = show_contours
-            self.overlay_revision = overlay_revision
-            self.signals = _InspectSignals()
-
-        def run(self) -> None:
-            try:
-                res = self.insp_engine.inspect(
-                    snapshot=self.snapshot,
-                    provider=self.provider,
-                    manual_box=self.manual_box,
-                    mask_selection=self.mask_selection,
-                    mask_opacity=self.mask_opacity,
-                    show_bbox=self.show_bbox,
-                    show_landmarks=self.show_landmarks,
-                    show_contours=self.show_contours,
-                )
-            except Exception as exc:
-                self.signals.completed.emit(self.request_id, self.overlay_revision, None, str(exc))
-            else:
-                self.signals.completed.emit(self.request_id, self.overlay_revision, res, "")
+    sample = default_sample_path()
+    initial_source = initial_still_path or (engine.image_path if engine else None) or sample
+    inspector_source = (inspector_engine.image_path if inspector_engine else None) or initial_source
+    inspector_providers = (
+        inspector_engine.available_providers
+        if inspector_engine is not None
+        else ("classical_haar", "manual", "onnx_landmarker")
+        if enable_onnx
+        else ("classical_haar", "manual")
+    )
+    inspector_title = "Geometry and Segmentation Inspector"
 
     class StudioMainWindow(QMainWindow):
-        def __init__(
-            self,
-            slice_engine: VerticalSliceEngine,
-            insp_engine: GeometryInspectorEngine,
-        ) -> None:
+        def __init__(self) -> None:
             super().__init__()
-            self.engine = slice_engine
-            self.inspector_engine = insp_engine
-            self._thread_pool = QThreadPool(self)
-            self._thread_pool.setMaxThreadCount(1)
-            self._inspect_request_id = 0
+            self._dsp_source = (initial_source, 0)
+            self._inspect_source = (inspector_source, 0)
+            self._dsp_request_id = self._inspect_request_id = 0
             self._overlay_revision = 0
-            self._inspection_running = False
-            self._pending_inspection: _InspectTask | None = None
+            self._dsp_lane = ScienceLane(self, VerticalSliceEngine, engine)
+            self._inspector_lane = ScienceLane(
+                self, partial(GeometryInspectorEngine, enable_onnx=enable_onnx), inspector_engine
+            )
+            self._dsp_lane.completed.connect(self._dsp_completed)
+            self._inspector_lane.completed.connect(self._on_inspection_completed)
+            self._dsp_lane.stopped.connect(self.close)
+            self._inspector_lane.stopped.connect(self.close)
             self._closing = False
             self._last_inspection: InspectionResult | None = None
+            self._science_views = {}
+            self._science_dirty = set()
+            self._science_shapes = {}
 
-            self.setWindowTitle("DSP Facial Studio — DSP Lab & Geometry Inspector")
-            self.resize(1300, 900)
+            self.setWindowTitle("DSP Facial Studio")
+            self.setStyleSheet(STUDIO_STYLE)
+            self.resize(1280, 760)
 
             self.tabs = QTabWidget()
+            self.tabs.setAccessibleName("Workspaces")
+            self.tabs.setDocumentMode(True)
             self.setCentralWidget(self.tabs)
 
+            self.still = StillStudio(
+                default_sample_path(), enable_onnx=enable_onnx, make_session=still_session_factory
+            )
+            self.still.shutdown_finished.connect(self.close)
+            self.tabs.addTab(self.still, "Still Studio")
+            self.tabs.addTab(live_placeholder(), "Live Try-On")
             self._build_dsp_tab()
             self._build_inspector_tab()
-            self._refresh_dsp()
-            self.run_inspection_async()
+            self.tabs.currentChanged.connect(self._activate_workspace)
+            self._install_file_shortcuts()
+            self._update_workspace_titles()
+            if initial_still_path is not None:
+                self.still.load_path(initial_still_path)
+
+        @property
+        def _inspection_running(self) -> bool:
+            return self._inspector_lane.busy
+
+        def _activate_workspace(self) -> None:
+            if self._closing:
+                return
+            tab = self.tabs.currentWidget()
+            if tab is self._dsp_tab and not self._dsp_request_id:
+                self._refresh_dsp()
+            elif tab is self._inspector_tab and not self._inspect_request_id:
+                self.run_inspection_async()
+            self._schedule_science_fit()
+
+        def _update_workspace_titles(self) -> None:
+            index = self.tabs.indexOf(self._inspector_tab)
+            label = "Inspector" if self.width() < 760 else inspector_title
+            if self.tabs.tabText(index) != label:
+                self.tabs.setTabText(index, label)
+            self.tabs.setTabToolTip(index, inspector_title)
+            self.tabs.tabBar().setAccessibleTabName(index, inspector_title)
+
+        def resizeEvent(self, event) -> None:  # noqa: N802
+            super().resizeEvent(event)
+            if hasattr(self, "_inspector_tab"):
+                self._update_workspace_titles()
+
+        def _install_file_shortcuts(self) -> None:
+            from PySide6.QtGui import QKeySequence, QShortcut
+
+            QShortcut(QKeySequence.StandardKey.Open, self, self._open_still)
+            QShortcut(QKeySequence.StandardKey.SaveAs, self, self._export_still)
+
+        def _open_still(self) -> None:
+            self.tabs.setCurrentWidget(self.still)
+            self.still.open_dialog()
+
+        def _export_still(self) -> None:
+            self.tabs.setCurrentWidget(self.still)
+            self.still.export_dialog()
 
         # ---------------- Tab 1: Phase 1 DSP Laboratory ----------------
         def _build_dsp_tab(self) -> None:
@@ -317,21 +348,30 @@ def create_main_window(
             self.proc_img_item, self.proc_vb = self._make_image_cell(
                 self.canvas, 0, 1, "Processed Image"
             )
-            self.orig_fft_item, _ = self._make_image_cell(
+            self.orig_fft_item, original_fft_view = self._make_image_cell(
                 self.canvas, 1, 0, "Original 2D FFT Log-Magnitude (Shared Scale)"
             )
-            self.proc_fft_item, _ = self._make_image_cell(
+            self.proc_fft_item, processed_fft_view = self._make_image_cell(
                 self.canvas, 1, 1, "Processed 2D FFT Log-Magnitude (Shared Scale)"
             )
-            self.proc_vb.setXLink(self.orig_vb)
-            self.proc_vb.setYLink(self.orig_vb)
+            self._link_science_views(self.orig_vb, self.proc_vb)
+            self._science_views[tab] = (
+                self.orig_vb,
+                self.proc_vb,
+                original_fft_view,
+                processed_fft_view,
+            )
+            self._dsp_tab = tab
 
             cmap = pg.colormap.get("inferno")
             lut = cmap.getLookupTable(nPts=256)
             self.orig_fft_item.setLookupTable(lut)
             self.proc_fft_item.setLookupTable(lut)
 
-            self.metrics_label = QLabel("Ready")
+            self.metrics_label = QLabel(
+                "Open this workspace to load the source and compute the filter."
+            )
+            self.metrics_label.setWordWrap(True)
             self.metrics_label.setStyleSheet("font-family: Consolas, monospace; padding: 6px;")
             layout.addWidget(self.metrics_label)
             self.tabs.addTab(tab, "DSP Laboratory")
@@ -353,7 +393,7 @@ def create_main_window(
                 "onnx_landmarker": "ONNX YuNet + 478 Landmarks (ML)",
                 "manual": "Manual Bounding Box",
             }
-            for key in self.inspector_engine.available_providers:
+            for key in inspector_providers:
                 self.provider_combo.addItem(provider_labels.get(key, key), key)
             self.provider_combo.currentIndexChanged.connect(self.run_inspection_async)
             row1.addWidget(self.provider_combo)
@@ -388,17 +428,17 @@ def create_main_window(
             layout.addLayout(row1)
 
             row2 = QHBoxLayout()
-            self.bbox_cb = QCheckBox("Bounding Box")
+            self.bbox_cb = StudioCheckBox("Bounding Box")
             self.bbox_cb.setChecked(True)
             self.bbox_cb.toggled.connect(self._re_render_overlay)
             row2.addWidget(self.bbox_cb)
 
-            self.landmarks_cb = QCheckBox("Landmarks")
+            self.landmarks_cb = StudioCheckBox("Landmarks")
             self.landmarks_cb.setChecked(True)
             self.landmarks_cb.toggled.connect(self._re_render_overlay)
             row2.addWidget(self.landmarks_cb)
 
-            self.contours_cb = QCheckBox("Contours")
+            self.contours_cb = StudioCheckBox("Contours")
             self.contours_cb.setChecked(True)
             self.contours_cb.toggled.connect(self._re_render_overlay)
             row2.addWidget(self.contours_cb)
@@ -425,14 +465,45 @@ def create_main_window(
             self.insp_out_item, self.insp_out_vb = self._make_image_cell(
                 self.insp_canvas, 0, 1, "Geometry & Segmentation Output"
             )
-            self.insp_out_vb.setXLink(self.insp_orig_vb)
-            self.insp_out_vb.setYLink(self.insp_orig_vb)
+            self._link_science_views(self.insp_orig_vb, self.insp_out_vb)
+            self._science_views[tab] = (self.insp_orig_vb, self.insp_out_vb)
+            self._inspector_tab = tab
 
-            self.insp_status_label = QLabel("Initializing inspector...")
+            self.insp_status_label = QLabel(
+                "Open this workspace to load the source and analyze its geometry."
+            )
             self.insp_status_label.setWordWrap(True)
             self.insp_status_label.setStyleSheet("font-family: Consolas, monospace; padding: 6px;")
             layout.addWidget(self.insp_status_label)
-            self.tabs.addTab(tab, "Geometry & Segmentation Inspector")
+            self.tabs.addTab(tab, inspector_title)
+
+        @staticmethod
+        def _link_science_views(left, right) -> None:
+            # The side-by-side panes share image coordinates. PyQtGraph's built-in
+            # X/Y links can align them in screen coordinates during a tab resize.
+            def follow(source, target) -> None:
+                x_range, y_range = source.viewRange()
+                target.setRange(xRange=x_range, yRange=y_range, padding=0)
+
+            left.sigRangeChangedManually.connect(lambda _: follow(left, right))
+            right.sigRangeChangedManually.connect(lambda _: follow(right, left))
+
+        def _science_source_changed(self, tab, shape) -> None:
+            if self._science_shapes.get(tab) != shape:
+                self._science_shapes[tab] = shape
+                self._science_dirty.add(tab)
+                self._schedule_science_fit()
+
+        def _schedule_science_fit(self) -> None:
+            if self.tabs.currentWidget() in self._science_dirty:
+                QTimer.singleShot(0, self._fit_science_views)
+
+        def _fit_science_views(self) -> None:
+            tab = self.tabs.currentWidget()
+            if tab in self._science_dirty and not self._closing:
+                self._science_dirty.remove(tab)
+                for view in self._science_views[tab]:
+                    view.autoRange(padding=0.025)
 
         @staticmethod
         def _make_image_cell(canvas: pg.GraphicsLayoutWidget, row: int, col: int, title: str):
@@ -449,11 +520,18 @@ def create_main_window(
             path, _ = QFileDialog.getOpenFileName(
                 self,
                 "Select Portrait Image",
-                str(self.engine.image_path.parent if self.engine.image_path else Path.cwd()),
+                str(self._dsp_source[0].parent),
                 "Images (*.png *.jpg *.jpeg *.bmp)",
             )
             if path:
-                self.engine.load(path)
+                self._dsp_source = (Path(path), self._dsp_source[1] + 1)
+                for plot in (
+                    self.orig_img_item,
+                    self.proc_img_item,
+                    self.orig_fft_item,
+                    self.proc_fft_item,
+                ):
+                    plot.clear()
                 self._refresh_dsp()
 
         def _on_dsp_reset(self) -> None:
@@ -461,19 +539,40 @@ def create_main_window(
             self.mode_combo.setCurrentIndex(0)
 
         def _refresh_dsp(self) -> None:
+            if self._closing:
+                return
             sigma = self.sigma_slider.value() * 0.25
             gain = self.gain_slider.value() * 0.10
             mode: FilterMode = self.mode_combo.currentData()
             self.sigma_label.setText(f"Sigma: {sigma:.2f}")
             self.gain_label.setText(f"Boost k: {gain:.2f}")
             self.gain_slider.setEnabled(mode == "high_boost")
+            self.metrics_label.setText(f"Loading or filtering {self._dsp_source[0].name}…")
+            self._dsp_request_id += 1
+            self._dsp_lane.submit(
+                ScienceRequest(
+                    self._dsp_request_id,
+                    self._dsp_source,
+                    lambda owner: owner.process(sigma=sigma, mode=mode, boost_gain=gain),
+                )
+            )
 
-            res = self.engine.process(sigma=sigma, mode=mode, boost_gain=gain)
-
+        def _dsp_completed(
+            self, revision: int, res: VerticalSliceResult | None, error: str
+        ) -> None:
+            if revision != self._dsp_request_id:
+                return
+            self.metrics_label.setToolTip(error)
+            if res is None:
+                self.metrics_label.setText(
+                    f"Could not process {self._dsp_source[0].name}. Open an image to try again."
+                )
+                return
             self.orig_img_item.setImage(res.original, levels=(0.0, 1.0))
             self.proc_img_item.setImage(res.display_processed, levels=(0.0, 1.0))
             self.orig_fft_item.setImage(res.original_spectrum_log, levels=(0.0, 1.0))
             self.proc_fft_item.setImage(res.processed_spectrum_log, levels=(0.0, 1.0))
+            self._science_source_changed(self._dsp_tab, res.original.shape[:2])
 
             rep = res.energy_report
             self.metrics_label.setText(
@@ -490,21 +589,14 @@ def create_main_window(
             path, _ = QFileDialog.getOpenFileName(
                 self,
                 "Select Portrait Image",
-                str(
-                    self.inspector_engine.image_path.parent
-                    if self.inspector_engine.image_path
-                    else Path.cwd()
-                ),
+                str(self._inspect_source[0].parent),
                 "Images (*.png *.jpg *.jpeg *.bmp)",
             )
             if path:
-                try:
-                    self.inspector_engine.load(path)
-                except (OSError, ValueError) as exc:
-                    self._inspect_request_id += 1
-                    self._pending_inspection = None
-                    self.insp_status_label.setText(f"Could not load image: {exc}")
-                    return
+                self._inspect_source = (Path(path), self._inspect_source[1] + 1)
+                self._last_inspection = None
+                self.insp_orig_item.clear()
+                self.insp_out_item.clear()
                 self.run_inspection_async()
 
         def _on_clear_manual_box(self) -> None:
@@ -524,70 +616,55 @@ def create_main_window(
             if self._closing:
                 return
             self._inspect_request_id += 1
-            self._pending_inspection = None
+            self._inspector_lane.discard_pending()
             try:
                 manual_box = self._parse_manual_box()
             except ValueError as exc:
                 self.insp_status_label.setText(f"Invalid manual box: {exc}")
                 return
-            try:
-                snapshot = self.inspector_engine.original_image
-            except RuntimeError:
-                self.insp_status_label.setText("Load an image to inspect.")
-                return
 
             provider: ProviderChoice = self.provider_combo.currentData()
             mask_sel: MaskSelection = self.mask_combo.currentData()
             opacity = self.opacity_slider.value() / 100.0
+            overlay_revision = self._overlay_revision
+            show_bbox = self.bbox_cb.isChecked()
+            show_landmarks = self.landmarks_cb.isChecked()
+            show_contours = self.contours_cb.isChecked()
             self.opacity_label.setText(f"Opacity: {self.opacity_slider.value()}%")
-            self.insp_status_label.setText(f"Running {provider} inspection...")
+            self.insp_status_label.setText(f"Loading or analyzing {self._inspect_source[0].name}…")
             self._last_inspection = None
-            self.insp_orig_item.setImage(snapshot, levels=(0.0, 1.0))
             self.insp_out_item.clear()
 
-            task = _InspectTask(
-                request_id=self._inspect_request_id,
-                insp_engine=self.inspector_engine,
-                snapshot=snapshot,
-                provider=provider,
-                manual_box=manual_box,
-                mask_selection=mask_sel,
-                mask_opacity=opacity,
-                show_bbox=self.bbox_cb.isChecked(),
-                show_landmarks=self.landmarks_cb.isChecked(),
-                show_contours=self.contours_cb.isChecked(),
-                overlay_revision=self._overlay_revision,
-            )
-            task.signals.completed.connect(
-                self._on_inspection_completed, Qt.ConnectionType.QueuedConnection
-            )
-            self._pending_inspection = task
-            self._start_pending_inspection()
+            def inspect(owner):
+                return overlay_revision, owner.inspect(
+                    provider=provider,
+                    manual_box=manual_box,
+                    mask_selection=mask_sel,
+                    mask_opacity=opacity,
+                    show_bbox=show_bbox,
+                    show_landmarks=show_landmarks,
+                    show_contours=show_contours,
+                )
 
-        def _start_pending_inspection(self) -> None:
-            if self._inspection_running or self._pending_inspection is None:
-                return
-            task = self._pending_inspection
-            self._pending_inspection = None
-            self._inspection_running = True
-            self._thread_pool.start(task)
+            self._inspector_lane.submit(
+                ScienceRequest(self._inspect_request_id, self._inspect_source, inspect)
+            )
 
-        def _on_inspection_completed(
-            self, request_id: int, overlay_revision: int, res: InspectionResult | None, message: str
-        ) -> None:
-            self._inspection_running = False
-            if self._closing:
-                self.close()
+        def _on_inspection_completed(self, revision: int, outcome, error: str) -> None:
+            if revision != self._inspect_request_id:
                 return
-            if request_id == self._inspect_request_id:
-                if res is None:
-                    self.insp_status_label.setText(f"Inspection error: {message}")
-                else:
-                    self._last_inspection = res
-                    self._display_inspection(res)
-                    if overlay_revision != self._overlay_revision:
-                        self._re_render_overlay()
-            self._start_pending_inspection()
+            self.insp_status_label.setToolTip(error)
+            if outcome is None:
+                self.insp_status_label.setText(
+                    f"Could not analyze {self._inspect_source[0].name}. "
+                    "Check the image and settings."
+                )
+                return
+            overlay_revision, res = outcome
+            self._last_inspection = res
+            self._display_inspection(res)
+            if overlay_revision != self._overlay_revision:
+                self._re_render_overlay()
 
         def _re_render_overlay(self) -> None:
             self._overlay_revision += 1
@@ -610,6 +687,7 @@ def create_main_window(
         def _display_inspection(self, res: InspectionResult) -> None:
             self.insp_orig_item.setImage(res.original, levels=(0.0, 1.0))
             self.insp_out_item.setImage(res.overlay_view, levels=(0.0, 1.0))
+            self._science_source_changed(self._inspector_tab, res.original.shape[:2])
             warning = f"{res.provider_warning}\n" if res.provider_warning else ""
             if res.missing_face or res.geometry is None:
                 self.insp_status_label.setText(
@@ -635,17 +713,22 @@ def create_main_window(
 
         def closeEvent(self, event) -> None:  # noqa: N802
             self._closing = True
-            self._inspect_request_id += 1
-            self._pending_inspection = None
-            if self._inspection_running:
+            still_stopped = self.still.shutdown()
+            dsp_stopped = self._dsp_lane.shutdown()
+            inspector_stopped = self._inspector_lane.shutdown()
+            if not all((still_stopped, dsp_stopped, inspector_stopped)):
                 event.ignore()
                 self.setEnabled(False)
-                self.insp_status_label.setText("Finishing the current inspection before closing…")
+                if not inspector_stopped:
+                    self.insp_status_label.setText(
+                        "Finishing the current inspection before closing…"
+                    )
+                if not dsp_stopped:
+                    self.metrics_label.setText("Finishing the current filter before closing…")
                 return
-            self.inspector_engine.close()
             super().closeEvent(event)
 
-    return StudioMainWindow(engine, inspector_engine)
+    return StudioMainWindow()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -668,12 +751,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--enable-onnx",
         action="store_true",
-        help="Offer optional local ONNX geometry in the inspector (requires academic approval).",
+        help="Offer optional local ONNX geometry (requires academic approval).",
     )
     args = parser.parse_args(argv)
 
-    engine = VerticalSliceEngine(image_path=args.image)
     if args.headless:
+        engine = VerticalSliceEngine(image_path=args.image)
         res = engine.process(sigma=args.sigma, mode=args.mode, boost_gain=args.boost_gain)
         rep = res.energy_report
         print(
@@ -693,12 +776,9 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtWidgets import QApplication
 
     app = QApplication(sys.argv)
-    window = create_main_window(engine, enable_onnx=args.enable_onnx)
+    window = create_main_window(enable_onnx=args.enable_onnx, initial_still_path=args.image)
     window.show()
-    try:
-        return app.exec()
-    finally:
-        window.inspector_engine.close()
+    return app.exec()
 
 
 if __name__ == "__main__":
