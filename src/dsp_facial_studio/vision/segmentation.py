@@ -137,7 +137,7 @@ class ClassicalSegmentationProvider(SegmentationProvider):
         eyelids = self._segment_eyelids((height, width), geometry, eyes, eyebrows, iod)
 
         # 5. Outer lips & inner mouth exclusion (strictly constrained inside mouth ROI)
-        outer_lips, inner_mouth_excl = self._segment_lips_and_mouth(rgb_u8, rgb_f32, geometry, iod)
+        outer_lips, inner_mouth_excl = self._segment_lips_and_mouth(rgb_f32, geometry, iod)
 
         # 6. Adaptive skin mask inside face_oval, excluding eyes/brows/lips/mouth cavity
         skin = self._segment_skin(
@@ -210,14 +210,24 @@ class ClassicalSegmentationProvider(SegmentationProvider):
         feathered = np.clip(_feather_mask(crescent, max(1.0, 0.02 * iod)), 0.0, 1.0)
         return np.clip(feathered * (1.0 - exclusion), 0.0, 1.0).astype(np.float32)
 
+    def segment_lips(
+        self, img_rgb: np.ndarray, geometry: FaceGeometry
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Run the accepted lip and mouth branch without computing other regions."""
+        validate_image(img_rgb, allow_gray=False, require_unit_range=True)
+        if img_rgb.dtype != np.float32 or img_rgb.shape[:2] != geometry.image_shape:
+            raise ValueError("Lip analysis requires RGB float32 matching the geometry.")
+        return self._segment_lips_and_mouth(
+            img_rgb, geometry, max(12.0, geometry.interocular_distance)
+        )
+
     @staticmethod
     def _segment_lips_and_mouth(
-        rgb_u8: np.ndarray,
         rgb_f32: np.ndarray,
         geometry: FaceGeometry,
         iod: float,
     ) -> tuple[np.ndarray, np.ndarray]:
-        height, width = rgb_u8.shape[:2]
+        height, width = rgb_f32.shape[:2]
         outer_pts = geometry.contours["outer_lips"]
         inner_pts = geometry.contours["inner_lips"]
 
@@ -238,8 +248,8 @@ class ClassicalSegmentationProvider(SegmentationProvider):
         prior_scale = max(2.0, 0.06 * iod)
         lip_prior = 1.0 / (1.0 + np.exp(-signed_dist / prior_scale))
 
-        roi_u8 = rgb_u8[y1:y2, x1:x2]
         roi_f = rgb_f32[y1:y2, x1:x2]
+        roi_u8 = np.clip(roi_f * 255.0, 0.0, 255.0).astype(np.uint8)
         lab = cv2.cvtColor(roi_u8, cv2.COLOR_RGB2LAB).astype(np.float32)
         hsv = cv2.cvtColor(roi_u8, cv2.COLOR_RGB2HSV).astype(np.float32)
 

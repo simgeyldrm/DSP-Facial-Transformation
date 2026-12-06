@@ -1,0 +1,573 @@
+"""Bounded asynchronous FR13 preview using local, immutable frame snapshots."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
+from threading import Condition, Event, Lock, Thread
+from time import monotonic, perf_counter_ns
+
+import numpy as np
+
+from dsp_facial_studio.camera import FrameSource, LiveFrame, SourceProperties, preview_rgb
+from dsp_facial_studio.effects.catalog import get_preset
+from dsp_facial_studio.effects.contracts import LipstickParams
+from dsp_facial_studio.effects.glasses import EyeAnchors, GlassesSettings, render_glasses
+from dsp_facial_studio.effects.makeup import render_lipstick
+from dsp_facial_studio.live_analysis import (
+    KeyframeAnalysis,
+    LiveAnalyzer,
+    ProjectedAnalysis,
+    TemporalPolicy,
+    project_analysis,
+)
+from dsp_facial_studio.vision.contracts import CANONICAL_MASK_NAMES, SegmentationMasks
+
+DEFAULT_TEMPORAL_POLICY = TemporalPolicy()
+
+
+class LiveState(StrEnum):
+    ACQUIRING = "acquiring"
+    PENDING = "analysis_pending"
+    CURRENT = "current_analysis"
+    REUSED = "validated_reuse"
+    INVALID = "invalid_analysis"
+    NO_FACE = "face_not_detected"
+    BYPASS = "effects_disabled"
+    CAMERA_FAILURE = "camera_failure"
+    WORKER_FAILURE = "worker_failure"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+
+
+@dataclass(frozen=True)
+class LiveRecipe:
+    lipstick: LipstickParams | None = None
+    glasses: GlassesSettings | None = None
+
+    def __post_init__(self) -> None:
+        if self.lipstick is not None and not isinstance(self.lipstick, LipstickParams):
+            raise TypeError("Expected LipstickParams.")
+        if self.glasses is not None and not isinstance(self.glasses, GlassesSettings):
+            raise TypeError("Expected GlassesSettings.")
+
+    @classmethod
+    def from_presets(
+        cls,
+        lipstick_id: str | None = None,
+        *,
+        intensity: float | None = None,
+        glasses: GlassesSettings | None = None,
+    ) -> LiveRecipe:
+        tint = None
+        if lipstick_id is not None:
+            preset = get_preset(lipstick_id)
+            if preset.effect_type != "lipstick":
+                raise ValueError("Select a lipstick preset.")
+            tint = preset.parameters(intensity)
+        elif intensity is not None:
+            raise ValueError("Lipstick intensity requires a lipstick preset.")
+        return cls(tint, glasses)
+
+    @property
+    def needs_lips(self) -> bool:
+        return bool(self.lipstick and self.lipstick.intensity)
+
+    @property
+    def active(self) -> bool:
+        return self.needs_lips or bool(self.glasses and self.glasses.opacity)
+
+
+@dataclass(frozen=True, eq=False)
+class LiveResult:
+    generation: int
+    sequence: int
+    captured_ns: int
+    published_ns: int
+    state: LiveState
+    rgb: np.ndarray
+    support: np.ndarray
+    analysis_sequence: int | None
+    analysis_captured_ns: int | None
+    warnings: tuple[str, ...]
+    applied: tuple[str, ...]
+    eyes: EyeAnchors | None
+    tracked_features: int
+    processing_ms: float
+    tracking_ms: float
+    render_ms: float
+    analysis_ms: float | None
+
+    @property
+    def frame_age_ms(self) -> float:
+        return (self.published_ns - self.captured_ns) / 1e6
+
+
+@dataclass(frozen=True)
+class LiveStats:
+    generation: int
+    state: LiveState
+    frames_captured: int
+    frames_processed: int
+    frames_published: int
+    frame_overwrites: int
+    invalidated_frames: int
+    stale_renders: int
+    analysis_started: int
+    analysis_completed: int
+    stale_analyses: int
+    accepted_reuse: int
+    fallback_frames: int
+    last_analysis_ms: float | None
+    source_properties: SourceProperties | None
+    source_shape: tuple[int, int] | None
+    preview_shape: tuple[int, int] | None
+    capture_pending: bool
+    analysis_pending: bool
+    error: str | None
+
+
+class LiveRenderer:
+    """One render worker; retains only a shared zero mask for the active raster size."""
+
+    def __init__(self) -> None:
+        self._zero = np.empty((0, 0), np.float32)
+
+    def render(
+        self, frame: LiveFrame, recipe: LiveRecipe, projection: ProjectedAnalysis | None
+    ) -> tuple[np.ndarray, np.ndarray, tuple[str, ...], tuple[str, ...]]:
+        image = frame.rgb
+        support = np.zeros(image.shape[:2], dtype=bool)
+        warnings, applied = [], []
+        if projection is not None and projection.valid:
+            if recipe.needs_lips:
+                if projection.lips is None:
+                    warnings.append(projection.lip_warning or "Lip analysis unavailable.")
+                else:
+                    if self._zero.shape != support.shape:
+                        self._zero = np.zeros(support.shape, np.float32)
+                        self._zero.setflags(write=False)
+                    layers = dict.fromkeys(CANONICAL_MASK_NAMES, self._zero)
+                    layers["outer_lips"], layers["inner_mouth_exclusion"] = projection.lips
+                    masks = SegmentationMasks(support.shape, **layers)
+                    result = render_lipstick(image, masks, recipe.lipstick)
+                    image = result.image
+                    support |= result.effective_mask > 0
+                    if support.any():
+                        applied.append("lipstick")
+            if recipe.glasses and recipe.glasses.opacity:
+                fitted = render_glasses(image, projection.eyes, recipe.glasses)
+                if fitted.warning:
+                    warnings.append(fitted.warning)
+                if fitted.fit is not None:
+                    image = fitted.image
+                    support |= fitted.alpha > 0
+                    applied.append("glasses")
+        elif projection is not None and projection.reason:
+            warnings.append(projection.reason)
+        image.setflags(write=False)
+        support.setflags(write=False)
+        return image, support, tuple(warnings), tuple(applied)
+
+
+@dataclass
+class _Run:
+    generation: int
+    cancel: Event = field(default_factory=Event)
+    workers: tuple[Thread, ...] = ()
+    state: LiveState = LiveState.ACQUIRING
+    error: str | None = None
+    properties: SourceProperties | None = None
+    epoch: int = 0
+    shapes: tuple[tuple[int, int], tuple[int, int]] | None = None
+    capture: LiveFrame | None = None
+    analysis_request: tuple[int, LiveFrame, bool] | None = None
+    analysis: KeyframeAnalysis | None = None
+    latest: LiveResult | None = None
+    eof: bool = False
+    analyzing: bool = False
+    last_attempt_ns: int | None = None
+    captured: int = 0
+    processed: int = 0
+    published: int = 0
+    overwrites: int = 0
+    invalidated: int = 0
+    stale_renders: int = 0
+    analysis_started: int = 0
+    analysis_completed: int = 0
+    analysis_stale: int = 0
+    reuse: int = 0
+    fallback: int = 0
+    last_analysis_ms: float | None = None
+
+
+class LiveSession:
+    """Capture, analysis and rendering have separate owners and one slot each."""
+
+    def __init__(
+        self,
+        source_factory: Callable[[], FrameSource],
+        *,
+        preview_longest_side: int = 480,
+        recipe: LiveRecipe = LiveRecipe(),
+        temporal_policy: TemporalPolicy = DEFAULT_TEMPORAL_POLICY,
+        analyzer_factory: Callable[[], LiveAnalyzer] = LiveAnalyzer,
+        renderer_factory: Callable[[], LiveRenderer] = LiveRenderer,
+    ) -> None:
+        if type(preview_longest_side) is not int or preview_longest_side < 2:
+            raise ValueError("The longest preview side must be an integer of at least 2.")
+        if not isinstance(recipe, LiveRecipe) or not isinstance(temporal_policy, TemporalPolicy):
+            raise TypeError("Expected a LiveRecipe and TemporalPolicy.")
+        self._source_factory, self._analyzer_factory = source_factory, analyzer_factory
+        self._renderer_factory = renderer_factory
+        self._limit, self._recipe, self._policy = preview_longest_side, recipe, temporal_policy
+        self._changed = Condition()
+        self._lifecycle = Lock()
+        self._run: _Run | None = None
+        self._generation = self._sequence = 0
+
+    def __enter__(self) -> LiveSession:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.stop()
+
+    def start(self) -> int:
+        with self._lifecycle, self._changed:
+            if self._run and any(worker.is_alive() for worker in self._run.workers):
+                if self._run.cancel.is_set():
+                    raise RuntimeError("Previous live workers are still stopping.")
+                return self._run.generation
+            self._generation += 1
+            run = _Run(self._generation)
+            self._run = run
+            run.workers = tuple(
+                Thread(target=target, args=(run,), name=name, daemon=True)
+                for name, target in (
+                    ("live-analysis", self._analyze),
+                    ("live-render", self._render),
+                    ("live-capture", self._capture),
+                )
+            )
+            for worker in run.workers:
+                worker.start()
+            return run.generation
+
+    def stop(self, timeout: float = 2.0) -> bool:
+        """Cancel, hide retained frames, and join. False means a backend is blocked."""
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("Stop timeout must be finite and nonnegative.")
+        with self._lifecycle:
+            with self._changed:
+                run = self._run
+                if run is None:
+                    return True
+                self._invalidate(run)
+                run.state = LiveState.STOPPING
+                run.cancel.set()
+                self._changed.notify_all()
+            deadline = monotonic() + timeout
+            for worker in run.workers:
+                worker.join(max(0.0, deadline - monotonic()))
+            stopped = all(not worker.is_alive() for worker in run.workers)
+            with self._changed:
+                if stopped:
+                    run.state = LiveState.STOPPED
+                self._changed.notify_all()
+            return stopped
+
+    def set_recipe(self, recipe: LiveRecipe) -> None:
+        if not isinstance(recipe, LiveRecipe):
+            raise TypeError("Expected LiveRecipe.")
+        with self._changed:
+            if self._recipe == recipe:
+                return
+            self._recipe = recipe
+            run = self._run
+            if run is not None and not run.cancel.is_set():
+                self._invalidate(run)
+                run.state = LiveState.PENDING if recipe.active else LiveState.BYPASS
+                self._changed.notify_all()
+
+    def _invalidate(self, run: _Run) -> None:
+        run.epoch += 1
+        run.invalidated += int(run.capture is not None)
+        run.capture = run.analysis_request = run.analysis = run.latest = None
+        run.last_attempt_ns = None
+
+    def _failure(self, run: _Run, state: LiveState, error: Exception) -> None:
+        with self._changed:
+            if not run.cancel.is_set():
+                self._invalidate(run)
+                run.error = f"{type(error).__name__}: {error}"
+                run.state = state
+                run.cancel.set()
+            self._changed.notify_all()
+
+    def stats(self) -> LiveStats:
+        with self._changed:
+            run = self._run if self._run is not None else _Run(0, state=LiveState.STOPPED)
+            shapes = run.shapes or (None, None)
+            return LiveStats(
+                run.generation,
+                run.state,
+                run.captured,
+                run.processed,
+                run.published,
+                run.overwrites,
+                run.invalidated,
+                run.stale_renders,
+                run.analysis_started,
+                run.analysis_completed,
+                run.analysis_stale,
+                run.reuse,
+                run.fallback,
+                run.last_analysis_ms,
+                run.properties,
+                *shapes,
+                run.capture is not None,
+                run.analysis_request is not None,
+                run.error,
+            )
+
+    def wait_result(self, *, after: int = 0, timeout: float | None = None) -> LiveResult | None:
+        """Read the latest result with a newer sequence. Stop invalidates held slots."""
+        with self._changed:
+            run = self._run
+            if run is None:
+                return None
+            self._changed.wait_for(
+                lambda: (
+                    run.cancel.is_set() or (run.latest is not None and run.latest.sequence > after)
+                ),
+                timeout=timeout,
+            )
+            result = run.latest
+            if self._run is not run or result is None or result.sequence <= after:
+                return None
+            return replace(result, rgb=result.rgb.view(), support=result.support.view())
+
+    def _capture(self, run: _Run) -> None:
+        source = None
+        try:
+            if run.cancel.is_set():
+                return
+            source = self._source_factory()
+            if run.cancel.is_set():
+                return
+            properties = source.open()
+            with self._changed:
+                if run.cancel.is_set():
+                    return
+                run.properties = properties
+                run.state = LiveState.PENDING if self._recipe.active else LiveState.BYPASS
+                self._changed.notify_all()
+            while not run.cancel.is_set():
+                bgr = source.read(run.cancel)
+                captured_ns = perf_counter_ns()
+                if bgr is None:
+                    break
+                rgb = preview_rgb(bgr, self._limit)
+                with self._changed:
+                    if run.cancel.is_set():
+                        break
+                    shapes = (bgr.shape[:2], rgb.shape[:2])
+                    if run.shapes != shapes:
+                        self._invalidate(run)
+                        run.shapes = shapes
+                    self._sequence += 1
+                    run.captured += 1
+                    run.overwrites += int(run.capture is not None)
+                    run.capture = LiveFrame(
+                        run.generation, self._sequence, captured_ns, shapes[0], rgb
+                    )
+                    self._changed.notify_all()
+        except Exception as exc:
+            self._failure(run, LiveState.CAMERA_FAILURE, exc)
+        finally:
+            try:
+                if source is not None:
+                    source.close()
+            except Exception as exc:
+                self._failure(run, LiveState.CAMERA_FAILURE, exc)
+            with self._changed:
+                run.eof = True
+                self._changed.notify_all()
+
+    def _analyze(self, run: _Run) -> None:
+        analyzer = None
+        try:
+            while True:
+                with self._changed:
+                    self._changed.wait_for(
+                        lambda: run.cancel.is_set() or run.analysis_request is not None
+                    )
+                    if run.cancel.is_set():
+                        return
+                    assert run.analysis_request is not None
+                    epoch, frame, needs_lips = run.analysis_request
+                    run.analysis_request = None
+                    run.analyzing = True
+                    run.analysis_started += 1
+                if analyzer is None:
+                    analyzer = self._analyzer_factory()
+                result = analyzer.analyze(frame, needs_lips)
+                with self._changed:
+                    run.analyzing = False
+                    run.analysis_completed += 1
+                    run.last_analysis_ms = result.total_ms
+                    if (
+                        run.cancel.is_set()
+                        or run.epoch != epoch
+                        or (
+                            result.generation,
+                            result.sequence,
+                            result.captured_ns,
+                            result.source_shape,
+                        )
+                        != (frame.generation, frame.sequence, frame.captured_ns, frame.source_shape)
+                    ):
+                        run.analysis_stale += 1
+                    else:
+                        if _selected_face_changed(run.analysis, result):
+                            run.latest = None
+                            run.state = LiveState.PENDING if result.geometry else LiveState.NO_FACE
+                        run.analysis = result
+                    self._changed.notify_all()
+        except Exception as exc:
+            self._failure(run, LiveState.WORKER_FAILURE, exc)
+        finally:
+            if analyzer is not None:
+                try:
+                    analyzer.close()
+                except Exception as exc:
+                    self._failure(run, LiveState.WORKER_FAILURE, exc)
+
+    def _queue_analysis(
+        self,
+        run: _Run,
+        epoch: int,
+        frame: LiveFrame,
+        recipe: LiveRecipe,
+        key: KeyframeAnalysis | None,
+        projection: ProjectedAnalysis | None,
+    ) -> None:
+        age = (frame.captured_ns - key.captured_ns) / 1e9 if key else math.inf
+        needs_refresh = (
+            key is None
+            or age >= self._policy.refresh_seconds
+            or not projection.valid
+            or (recipe.needs_lips and key.lips is not None and projection.lips is None)
+        )
+        if not needs_refresh:
+            return
+        with self._changed:
+            if (
+                run.epoch != epoch
+                or run.cancel.is_set()
+                or run.eof
+                or run.analysis is not key
+                or run.analyzing
+                or run.analysis_request is not None
+            ):
+                return
+            if run.last_attempt_ns is not None and (
+                frame.captured_ns - run.last_attempt_ns < self._policy.retry_seconds * 1e9
+            ):
+                return
+            run.last_attempt_ns = frame.captured_ns
+            run.analysis_request = (epoch, frame, recipe.needs_lips)
+            self._changed.notify_all()
+
+    def _render(self, run: _Run) -> None:
+        try:
+            renderer = self._renderer_factory()
+            while True:
+                with self._changed:
+                    self._changed.wait_for(
+                        lambda: run.cancel.is_set() or run.eof or run.capture is not None
+                    )
+                    if run.cancel.is_set():
+                        return
+                    frame, run.capture = run.capture, None
+                    if frame is None:
+                        # Clean fixture EOF leaves its own final result visible.
+                        run.cancel.set()
+                        run.analysis = run.analysis_request = None
+                        run.state = LiveState.STOPPED
+                        self._changed.notify_all()
+                        return
+                    epoch, recipe = run.epoch, self._recipe
+                    key = run.analysis if recipe.active else None
+                start = perf_counter_ns()
+                projection = project_analysis(key, frame, self._policy) if key else None
+                tracked = perf_counter_ns()
+                if recipe.active:
+                    self._queue_analysis(run, epoch, frame, recipe, key, projection)
+                rgb, support, warnings, applied = renderer.render(frame, recipe, projection)
+                end = perf_counter_ns()
+                state = _frame_state(recipe, key, frame, projection)
+                with self._changed:
+                    run.processed += 1
+                    if (
+                        run.cancel.is_set()
+                        or run.epoch != epoch
+                        or (recipe.active and _selected_face_changed(key, run.analysis))
+                    ):
+                        run.stale_renders += 1
+                        continue
+                    stamp = perf_counter_ns()
+                    run.latest = LiveResult(
+                        frame.generation,
+                        frame.sequence,
+                        frame.captured_ns,
+                        stamp,
+                        state,
+                        rgb,
+                        support,
+                        key.sequence if key else None,
+                        key.captured_ns if key else None,
+                        warnings,
+                        applied,
+                        projection.eyes if projection else None,
+                        projection.tracked_features if projection else 0,
+                        (end - start) / 1e6,
+                        (tracked - start) / 1e6,
+                        (end - tracked) / 1e6,
+                        key.total_ms if key else None,
+                    )
+                    run.state = state
+                    run.published += 1
+                    run.reuse += int(state == LiveState.REUSED)
+                    run.fallback += int(recipe.active and not applied)
+                    self._changed.notify_all()
+        except Exception as exc:
+            self._failure(run, LiveState.WORKER_FAILURE, exc)
+
+
+def _selected_face_changed(before: KeyframeAnalysis | None, after: KeyframeAnalysis | None) -> bool:
+    if before is after:
+        return False
+    a = before.geometry if before else None
+    b = after.geometry if after else None
+    if a is None or b is None:
+        return a is not b
+    x, y, w, h = a.bbox
+    u, v, bw, bh = b.bbox
+    intersection = max(0, min(x + w, u + bw) - max(x, u)) * max(0, min(y + h, v + bh) - max(y, v))
+    union = w * h + bw * bh - intersection
+    return len(a.all_bboxes) != len(b.all_bboxes) or intersection < 0.50 * union
+
+
+def _frame_state(recipe, key, frame, projection) -> LiveState:
+    if not recipe.active:
+        return LiveState.BYPASS
+    if key is None:
+        return LiveState.PENDING
+    if key.geometry is None and projection.reason == "Face not detected.":
+        return LiveState.NO_FACE
+    if not projection.valid:
+        return LiveState.INVALID
+    return LiveState.CURRENT if frame.sequence == key.sequence else LiveState.REUSED
