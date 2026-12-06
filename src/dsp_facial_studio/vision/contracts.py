@@ -31,7 +31,23 @@ from typing import Any, Literal
 
 import numpy as np
 
-LandmarkSource = Literal["detected", "estimated", "manual"]
+Point = tuple[float, float]
+Box = tuple[float, float, float, float]
+LandmarkSource = Literal["detected", "heuristic", "estimated", "manual", "unavailable"]
+PartName = Literal["left_eye", "right_eye", "nose", "mouth"]
+
+
+@dataclass(frozen=True)
+class PartLocation:
+    """An image-based part box or its failure reason, with source-space ROI diagnostics."""
+
+    name: PartName
+    box: Box | None
+    source: LandmarkSource
+    search: Box | None = None
+    candidates: tuple[Box, ...] = ()
+    reason: str = ""
+
 
 CANONICAL_LANDMARK_NAMES: tuple[str, ...] = (
     "left_eye_center",
@@ -130,6 +146,7 @@ class FaceGeometry:
     is_estimated: bool
     dense_landmarks: np.ndarray | None = None
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    parts: tuple[PartLocation, ...] = ()
 
     def __post_init__(self) -> None:
         height, width = self.image_shape

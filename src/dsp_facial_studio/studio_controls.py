@@ -35,6 +35,7 @@ PROVIDER_LABELS = {
     "classical_haar": "Classical Haar",
     "manual": "Manual geometry",
     "onnx_landmarker": "ONNX geometry",
+    "classical_parts": "Classical Haar + image parts",
 }
 EXPRESSION_OPTIONS = [
     (label, effect)
@@ -345,10 +346,11 @@ class GeometryCard(ControlCard):
 
     def __init__(self, *, enable_onnx: bool) -> None:
         super().__init__("Geometry source")
-        options = (
-            list(PROVIDER_LABELS.items()) if enable_onnx else list(PROVIDER_LABELS.items())[:2]
+        self.provider = combo(
+            (label, key)
+            for key, label in PROVIDER_LABELS.items()
+            if enable_onnx or key != "onnx_landmarker"
         )
-        self.provider = combo((label, key) for key, label in options)
         self.box = QLineEdit()
         self.box.setPlaceholderText("x, y, width, height")
         self.anchor = combo(

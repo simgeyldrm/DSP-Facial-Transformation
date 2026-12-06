@@ -32,6 +32,7 @@ from dsp_facial_studio.vision.inspector import (
     InspectionResult,
     MaskSelection,
     ProviderChoice,
+    draw_legacy_overlay,
     render_inspection_overlay,
 )
 
@@ -184,6 +185,7 @@ def create_main_window(
         QLabel,
         QLineEdit,
         QMainWindow,
+        QPlainTextEdit,
         QPushButton,
         QSlider,
         QTabWidget,
@@ -209,9 +211,9 @@ def create_main_window(
     inspector_providers = (
         inspector_engine.available_providers
         if inspector_engine is not None
-        else ("classical_haar", "manual", "onnx_landmarker")
+        else ("classical_haar", "manual", "onnx_landmarker", "classical_parts")
         if enable_onnx
-        else ("classical_haar", "manual")
+        else ("classical_haar", "manual", "classical_parts")
     )
     inspector_title = "Geometry and Segmentation Inspector"
 
@@ -392,6 +394,7 @@ def create_main_window(
                 "classical_haar": "Classical Haar + Anatomical",
                 "onnx_landmarker": "ONNX YuNet + 478 Landmarks (ML)",
                 "manual": "Manual Bounding Box",
+                "classical_parts": "Classical Haar + Image Parts",
             }
             for key in inspector_providers:
                 self.provider_combo.addItem(provider_labels.get(key, key), key)
@@ -443,6 +446,10 @@ def create_main_window(
             self.contours_cb.toggled.connect(self._re_render_overlay)
             row2.addWidget(self.contours_cb)
 
+            self.legacy_cb = StudioCheckBox("Legacy points")
+            self.legacy_cb.toggled.connect(self._re_render_overlay)
+            row2.addWidget(self.legacy_cb)
+
             row2.addWidget(QLabel("Manual Box (x,y,w,h):"))
             self.manual_box_edit = QLineEdit()
             self.manual_box_edit.setPlaceholderText("e.g. 210,165,340,360 (blank = auto)")
@@ -475,6 +482,12 @@ def create_main_window(
             self.insp_status_label.setWordWrap(True)
             self.insp_status_label.setStyleSheet("font-family: Consolas, monospace; padding: 6px;")
             layout.addWidget(self.insp_status_label)
+            self.legacy_points = QPlainTextEdit()
+            self.legacy_points.setAccessibleName("Legacy reference points in working pixels")
+            self.legacy_points.setReadOnly(True)
+            self.legacy_points.setMaximumHeight(116)
+            self.legacy_points.hide()
+            layout.addWidget(self.legacy_points)
             self.tabs.addTab(tab, inspector_title)
 
         @staticmethod
@@ -595,6 +608,7 @@ def create_main_window(
             if path:
                 self._inspect_source = (Path(path), self._inspect_source[1] + 1)
                 self._last_inspection = None
+                self.legacy_points.clear()
                 self.insp_orig_item.clear()
                 self.insp_out_item.clear()
                 self.run_inspection_async()
@@ -669,6 +683,7 @@ def create_main_window(
         def _re_render_overlay(self) -> None:
             self._overlay_revision += 1
             self.opacity_label.setText(f"Opacity: {self.opacity_slider.value()}%")
+            self.legacy_points.setVisible(self.legacy_cb.isChecked())
             if self._last_inspection is None:
                 return
             res = self._last_inspection
@@ -682,11 +697,24 @@ def create_main_window(
                 show_landmarks=self.landmarks_cb.isChecked(),
                 show_contours=self.contours_cb.isChecked(),
             )
+            updated = self._legacy_display(res, updated)
             self.insp_out_item.setImage(updated, levels=(0.0, 1.0))
+
+        def _legacy_display(self, res: InspectionResult, overlay: np.ndarray) -> np.ndarray:
+            if not self.legacy_cb.isChecked():
+                return overlay
+            self.legacy_points.setPlainText(
+                res.legacy.describe()
+                if res.legacy
+                else "Legacy points unavailable. Enter a face box."
+            )
+            return draw_legacy_overlay(overlay, res.legacy) if res.legacy else overlay
 
         def _display_inspection(self, res: InspectionResult) -> None:
             self.insp_orig_item.setImage(res.original, levels=(0.0, 1.0))
-            self.insp_out_item.setImage(res.overlay_view, levels=(0.0, 1.0))
+            self.insp_out_item.setImage(
+                self._legacy_display(res, res.overlay_view), levels=(0.0, 1.0)
+            )
             self._science_source_changed(self._inspector_tab, res.original.shape[:2])
             warning = f"{res.provider_warning}\n" if res.provider_warning else ""
             if res.missing_face or res.geometry is None:
@@ -698,6 +726,7 @@ def create_main_window(
                 return
 
             geom = res.geometry
+            self.insp_status_label.setToolTip("\n".join(geom.warnings))
             geom_kind = "ESTIMATED" if geom.is_estimated else "DETECTED"
             hair_conf = (
                 res.masks.metadata.get("hair_confidence", 0.0) if res.masks is not None else 0.0

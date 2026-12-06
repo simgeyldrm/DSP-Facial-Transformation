@@ -12,6 +12,8 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
 from dsp_facial_studio.effects.composition import CacheInfo, EffectRecipe
 from dsp_facial_studio.still_session import AnalysisCalls, StillImageSession
+from dsp_facial_studio.vision.contracts import PartLocation
+from dsp_facial_studio.vision.legacy_landmarks import LegacyReference, geometry_reference
 
 Point = tuple[float, float]
 Box = tuple[float, float, float, float]
@@ -66,6 +68,8 @@ class StudioResult:
     cache: CacheInfo | None = None
     cache_hits: tuple[str, ...] = ()
     calls: AnalysisCalls | None = None
+    legacy: LegacyReference | None = None
+    parts: tuple[PartLocation, ...] = ()
 
 
 class StillWorker(QObject):
@@ -161,6 +165,8 @@ class StillWorker(QObject):
                     cache=session.cache_info,
                     cache_hits=result.cache_hits,
                     calls=session.calls,
+                    legacy=geometry_reference(geometry) if geometry else None,
+                    parts=geometry.parts if geometry else (),
                 )
             )
         except Exception as exc:

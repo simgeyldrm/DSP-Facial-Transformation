@@ -13,6 +13,7 @@ Limitations (Classical Haar & Proportional Fallback)
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -20,11 +21,14 @@ import numpy as np
 
 from dsp_facial_studio.core.image_io import validate_image
 from dsp_facial_studio.vision.contracts import (
+    Box,
     FaceGeometry,
     GeometryProvider,
     LandmarkSource,
+    PartLocation,
     clip_bbox_to_image,
 )
+from dsp_facial_studio.vision.facial_parts import localize_mouth, localize_nose
 
 
 def select_primary_bbox(
@@ -95,6 +99,7 @@ def build_anatomical_geometry(
     confidence: float,
     manual_landmarks: dict[str, tuple[float, float]] | None = None,
     warnings: tuple[str, ...] = (),
+    parts: tuple[PartLocation, ...] = (),
 ) -> FaceGeometry:
     """Build anatomically constrained landmarks & contours anchored on eye line + box."""
     height, width = image_shape
@@ -163,6 +168,21 @@ def build_anatomical_geometry(
         for k in landmarks
     }
 
+    mouth_box: Box | None = None
+    for part in parts:
+        if part.source != "heuristic" or part.box is None:
+            continue
+        px, py, pw, ph = part.box
+        if part.name == "nose":
+            landmarks["nose_tip"] = (px + 0.5 * pw, py + 0.7 * ph)
+            landmark_sources["nose_tip"] = "heuristic"
+        elif part.name == "mouth":
+            mouth_box = part.box
+            mouth_half_w = 0.42 * pw
+            for name, share in (("mouth_left", 0.08), ("mouth_center", 0.5), ("mouth_right", 0.92)):
+                landmarks[name] = (px + share * pw, py + 0.5 * ph)
+                landmark_sources[name] = "heuristic"
+
     if manual_landmarks:
         for name, pt in manual_landmarks.items():
             if name in landmarks:
@@ -225,7 +245,7 @@ def build_anatomical_geometry(
         endpoint=True,
     )
 
-    lip_ry = max(3.5, 0.18 * iod)
+    lip_ry = max(1.5, 0.55 * mouth_box[3]) if mouth_box else max(3.5, 0.18 * iod)
     outer_lips = _ellipse_points(
         landmarks["mouth_center"], mouth_half_w, lip_ry, ux, uy, num_pts=20
     )
@@ -275,6 +295,7 @@ def build_anatomical_geometry(
         is_estimated=True,
         dense_landmarks=None,
         warnings=warnings,
+        parts=parts,
     )
 
 
@@ -284,7 +305,10 @@ class ClassicalHaarGeometryProvider(GeometryProvider):
     name = "classical_haar"
     is_ml = False
 
-    def __init__(self) -> None:
+    def __init__(self, *, localize_parts: bool = False) -> None:
+        self._localize_parts = localize_parts
+        if localize_parts:
+            self.name = "classical_parts"
         cascade_dir = Path(cv2.data.haarcascades)
         self._face_default = self._load_cascade(cascade_dir / "haarcascade_frontalface_default.xml")
         self._face_alt2 = self._load_cascade(cascade_dir / "haarcascade_frontalface_alt2.xml")
@@ -300,11 +324,21 @@ class ClassicalHaarGeometryProvider(GeometryProvider):
             raise RuntimeError(f"Failed to load OpenCV Haar cascade XML: {path}")
         return clf
 
+    @staticmethod
+    def _eye_center(box: Box | None) -> tuple[float, float] | None:
+        if box is None:
+            return None
+        x, y, w, h = box
+        return x + 0.5 * w, y + 0.5 * h
+
     def _detect_eye_in_roi(
-        self,
-        gray_u8: np.ndarray,
-        roi_box: tuple[int, int, int, int],
+        self, gray_u8: np.ndarray, roi_box: tuple[int, int, int, int]
     ) -> tuple[float, float] | None:
+        return self._eye_center(self._detect_eye_box(gray_u8, roi_box))
+
+    def _detect_eye_box(
+        self, gray_u8: np.ndarray, roi_box: tuple[int, int, int, int]
+    ) -> Box | None:
         rx, ry, rw, rh = roi_box
         if rw < 12 or rh < 12:
             return None
@@ -321,7 +355,7 @@ class ClassicalHaarGeometryProvider(GeometryProvider):
                 # Choose largest eye detection within ROI
                 areas = [int(ew) * int(eh) for (_, _, ew, eh) in eyes]
                 ex, ey, ew, eh = eyes[int(np.argmax(areas))]
-                return (float(rx + ex + 0.5 * ew), float(ry + ey + 0.5 * eh))
+                return float(rx + ex), float(ry + ey), float(ew), float(eh)
         return None
 
     def _detect_face_boxes(self, gray_eq: np.ndarray) -> np.ndarray | tuple:
@@ -392,8 +426,14 @@ class ClassicalHaarGeometryProvider(GeometryProvider):
             min(right_roi[3], height - right_roi[1]),
         )
 
-        le = self._detect_eye_in_roi(gray_eq, left_roi)
-        re = self._detect_eye_in_roi(gray_eq, right_roi)
+        left_box = right_box = None
+        if self._localize_parts:
+            left_box = self._detect_eye_box(gray_eq, left_roi)
+            right_box = self._detect_eye_box(gray_eq, right_roi)
+            le, re = self._eye_center(left_box), self._eye_center(right_box)
+        else:
+            le = self._detect_eye_in_roi(gray_eq, left_roi)
+            re = self._detect_eye_in_roi(gray_eq, right_roi)
 
         eyes_valid = False
         if le is not None and re is not None:
@@ -406,6 +446,31 @@ class ClassicalHaarGeometryProvider(GeometryProvider):
         else:
             warnings.append("Eye cascade fell back to anatomical box estimates.")
 
+        parts: tuple[PartLocation, ...] = ()
+        if self._localize_parts:
+            eye_pair = (le, re) if eyes_valid and le is not None and re is not None else None
+            nose = localize_nose(img_rgb, primary, eye_pair)
+            mouth = localize_mouth(img_rgb, primary, eye_pair)
+            if nose.box and mouth.box and nose.box[1] + nose.box[3] >= mouth.box[1]:
+                nose = replace(
+                    nose, box=None, source="unavailable", reason="nose and mouth boxes overlap"
+                )
+                mouth = replace(
+                    mouth, box=None, source="unavailable", reason="nose and mouth boxes overlap"
+                )
+            for part in (nose, mouth):
+                if part.box is None:
+                    warnings.append(
+                        f"{part.name.title()} estimated ({part.reason}). "
+                        "Use Manual geometry to adjust it."
+                    )
+            parts = (nose, mouth)
+            if eyes_valid:
+                parts = (
+                    PartLocation("left_eye", left_box, "detected"),
+                    PartLocation("right_eye", right_box, "detected"),
+                    *parts,
+                )
         confidence = min(1.0, base_conf + (0.15 if eyes_valid else -0.15))
         return build_anatomical_geometry(
             image_shape=(height, width),
@@ -417,6 +482,7 @@ class ClassicalHaarGeometryProvider(GeometryProvider):
             provider_name=self.name,
             confidence=confidence,
             warnings=tuple(warnings),
+            parts=parts,
         )
 
 
