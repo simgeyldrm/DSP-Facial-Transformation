@@ -161,6 +161,22 @@ def test_onnx_session_is_reused_and_released_after_inference_failure(
     provider.close.assert_called_once()
 
 
+def _wait_for_qt(predicate) -> None:
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    if predicate():
+        return
+    loop = QEventLoop()
+    poll = QTimer(interval=5)
+    limit = QTimer(singleShot=True, interval=10000)
+    poll.timeout.connect(lambda: loop.quit() if predicate() else None)
+    limit.timeout.connect(loop.quit)
+    poll.start()
+    limit.start()
+    loop.exec()
+    assert predicate(), "Timed out waiting for the Inspector"
+
+
 def test_pyside6_inspector_tab_offscreen(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
@@ -170,13 +186,14 @@ def test_pyside6_inspector_tab_offscreen(monkeypatch: pytest.MonkeyPatch) -> Non
     insp_engine = GeometryInspectorEngine(SAMPLE_PATH, max_dimension=400)
     window = create_main_window(dsp_engine, insp_engine)
 
-    assert window.tabs.count() == 2
-    assert window.tabs.tabText(0) == "DSP Laboratory"
-    assert window.tabs.tabText(1) == "Geometry & Segmentation Inspector"
+    assert window.tabs.count() == 4
+    assert window.tabs.tabText(2) == "DSP Laboratory"
+    assert window.tabs.tabText(3) == "Geometry and Segmentation Inspector"
 
-    # Wait for async worker task to finish cleanly
-    window._thread_pool.waitForDone(5000)
-    app.processEvents()
+    # First selection starts the background inspector.
+    assert not window._inspection_running and window._last_inspection is None
+    window.tabs.setCurrentIndex(3)
+    _wait_for_qt(lambda: not window._inspection_running)
     assert window._last_inspection is not None
     assert not window._last_inspection.missing_face
 
@@ -205,12 +222,11 @@ def test_pyside6_inspector_tab_offscreen(monkeypatch: pytest.MonkeyPatch) -> Non
     # Exercise manual box override
     window.manual_box_edit.setText("100,80,180,180")
     window.apply_box_btn.click()
-    window._thread_pool.waitForDone(5000)
-    app.processEvents()
+    _wait_for_qt(lambda: not window._inspection_running)
     assert window._last_inspection is not None
 
     window.close()
-    app.processEvents()
+    _wait_for_qt(lambda: not window._inspection_running)
 
 
 @pytest.mark.parametrize("close_during_inference", [False, True])
@@ -243,10 +259,10 @@ def test_inspector_coalesces_reloads_and_closes_after_active_inference(
         original.setflags(write=True)
 
     def drain_worker() -> None:
-        assert window._thread_pool.waitForDone(10000)
-        app.processEvents()
+        _wait_for_qt(lambda: not window._inspection_running)
 
     try:
+        window.tabs.setCurrentIndex(3)
         drain_worker()
         display_result = Mock(wraps=window._display_inspection)
         monkeypatch.setattr(window, "_display_inspection", display_result)
@@ -273,7 +289,6 @@ def test_inspector_coalesces_reloads_and_closes_after_active_inference(
         window._on_insp_load_clicked()
         window.manual_box_edit.setText("30,25,100,110")
         window.provider_combo.setCurrentIndex(window.provider_combo.findData("manual"))
-        replacements["last.png"].fill(0.0)
         assert np.array_equal(old_snapshot[0], original)
         assert window._last_inspection is None
 
@@ -297,6 +312,7 @@ def test_inspector_coalesces_reloads_and_closes_after_active_inference(
             assert optional.detect.call_count == 1
             assert window._last_inspection.provider_name == "manual"
             assert window._last_inspection.original.shape == (180, 200, 3)
+            replacements["last.png"].fill(0.0)
             assert np.all(window._last_inspection.original == np.float32(0.4))
             assert window._last_inspection.geometry.image_shape == (180, 200)
         segment_inputs = [
@@ -310,4 +326,5 @@ def test_inspector_coalesces_reloads_and_closes_after_active_inference(
         release.set()
         drain_worker()
         window.close()
+        drain_worker()
         app.processEvents()

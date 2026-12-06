@@ -152,6 +152,18 @@ class StillImageSession:
         self._recipe = EffectRecipe()
         return working.shape[:2]
 
+    @property
+    def native_shape(self) -> tuple[int, int]:
+        self._require_image()
+        assert self._native_shape is not None
+        return self._native_shape
+
+    @property
+    def geometry_status(self) -> tuple[bool, FaceGeometry | None, tuple[str, ...]]:
+        """Report source geometry from the session owner without repeating detection."""
+        self._ensure_open()
+        return self._detected, self._face, self._warnings
+
     def original(self) -> np.ndarray:
         return self._require_image()[0].copy()
 
@@ -248,6 +260,19 @@ class StillImageSession:
         self._warnings = tuple(warnings)
         self._detected = True
 
+    def prepare_geometry(self) -> dict[str, float]:
+        """Allow a manual edit or geometry inspection without activating an effect."""
+        image, composer = self._require_image()
+        if self._detected:
+            return {}
+        start = perf_counter_ns()
+        self._detect(image)
+        if self._override_masks:
+            composer.set_geometry(self._face)
+        else:
+            composer.set_analysis(self._face, None)
+        return {"source_geometry": (perf_counter_ns() - start) / 1e6}
+
     def prepare(self, recipe: EffectRecipe) -> dict[str, float]:
         """Analyze only inputs needed by an active recipe. Returns actual timings."""
         if not isinstance(recipe, EffectRecipe):
@@ -262,14 +287,8 @@ class StillImageSession:
                 or (recipe.glasses and recipe.glasses.opacity)
                 or (blush and blush.intensity)
             )
-        if needs_face and not self._detected:
-            start = perf_counter_ns()
-            self._detect(image)
-            if self._override_masks:
-                composer.set_geometry(self._face)
-            else:
-                composer.set_analysis(self._face, None)
-            timings["source_geometry"] = (perf_counter_ns() - start) / 1e6
+        if needs_face:
+            timings.update(self.prepare_geometry())
         if recipe.needs_masks and self._face is not None and not self._segmented:
             start = perf_counter_ns()
             self._segmentation_calls += 1

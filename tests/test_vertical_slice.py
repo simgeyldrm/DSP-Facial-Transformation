@@ -45,18 +45,36 @@ def test_cli_headless_mode() -> None:
 
 def test_pyside6_vertical_slice_offscreen(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication
+
+    def wait_for(predicate) -> None:
+        if predicate():
+            return
+        loop = QEventLoop()
+        poll = QTimer(interval=5)
+        timeout = QTimer(singleShot=True, interval=8_000)
+        poll.timeout.connect(lambda: loop.quit() if predicate() else None)
+        timeout.timeout.connect(loop.quit)
+        poll.start()
+        timeout.start()
+        loop.exec()
+        assert predicate(), "Timed out waiting for the DSP Laboratory"
 
     app = QApplication.instance() or QApplication([])
     engine = VerticalSliceEngine(SAMPLE_PATH, max_dimension=400)
     window = create_main_window(engine)
     assert "DSP Facial Studio" in window.windowTitle()
 
-    # Exercise slider interaction offscreen
-    window.sigma_slider.setValue(16)  # sigma = 4.00
-    assert "Sigma=4.00" in window.metrics_label.text()
-    window.mode_combo.setCurrentIndex(2)  # high_boost
-    assert "Mode: high_boost" in window.metrics_label.text()
-    window.close()
+    window.show()
+    try:
+        window.tabs.setCurrentIndex(2)
+        window.sigma_slider.setValue(16)  # sigma = 4.00
+        wait_for(lambda: "Sigma=4.00" in window.metrics_label.text())
+        window.mode_combo.setCurrentIndex(2)  # high_boost
+        wait_for(lambda: "Mode: high_boost" in window.metrics_label.text())
+    finally:
+        window.close()
+        wait_for(lambda: not window.isVisible())
     app.processEvents()
     assert os.environ.get("QT_QPA_PLATFORM") == "offscreen"
