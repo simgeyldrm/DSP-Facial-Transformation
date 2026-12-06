@@ -1,0 +1,455 @@
+"""Deterministic still-image composition of the accepted classical effect stages."""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import dataclass, fields, is_dataclass, replace
+from time import perf_counter_ns
+from typing import TypeVar, cast
+
+import numpy as np
+
+from dsp_facial_studio.core.image_io import validate_image
+from dsp_facial_studio.vision.contracts import FaceGeometry, SegmentationMasks
+
+from .age import SkinScales, SkinTextureParams, apply_skin_texture, prepare_skin_texture
+from .catalog import get_preset
+from .contracts import LipstickParams, TintParams, _unit_value
+from .expressions import (
+    GeometricEffect,
+    GeometryParams,
+    compile_facial_warps,
+    prepare_facial_map,
+)
+from .glasses import EyeAnchors, GlassesFit, GlassesSettings, render_glasses
+from .hair import render_hair_tint
+from .makeup import render_blush, render_eyeshadow, render_lipstick
+from .warp import InverseWarp, UnsafeWarpError, compose_inverse_map, resample_rgb
+
+DEFAULT_CACHE_BYTES = 128 * 1024**2
+_COLOR_ORDER = ("hair_tint", "lipstick", "eyeshadow", "blush")
+_COLOR_RENDERERS = dict(
+    zip(
+        _COLOR_ORDER,
+        (
+            render_hair_tint,
+            render_lipstick,
+            render_eyeshadow,
+            render_blush,
+        ),
+        strict=True,
+    )
+)
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class TintPresetRef:
+    identifier: str
+    intensity: float | None = None
+
+    def __post_init__(self) -> None:
+        get_preset(self.identifier)
+        if self.intensity is not None:
+            object.__setattr__(self, "intensity", _unit_value(self.intensity, "intensity"))
+
+
+@dataclass(frozen=True)
+class EffectRecipe:
+    """A missing effect is disabled. Texture is one mutually exclusive mode."""
+
+    skin: SkinTextureParams | None = None
+    skin_scales: SkinScales | None = None
+    hair_tint: TintParams | TintPresetRef | None = None
+    lipstick: TintParams | TintPresetRef | None = None
+    eyeshadow: TintParams | TintPresetRef | None = None
+    blush: TintParams | TintPresetRef | None = None
+    geometry: tuple[GeometryParams, ...] = ()
+    glasses: GlassesSettings | None = None
+
+    def __post_init__(self) -> None:
+        if self.skin is not None and not isinstance(self.skin, SkinTextureParams):
+            raise TypeError("Skin expects one SkinTextureParams, or None.")
+        if self.skin_scales is not None and not isinstance(self.skin_scales, SkinScales):
+            raise TypeError("skin_scales must be SkinScales.")
+        if self.glasses is not None and not isinstance(self.glasses, GlassesSettings):
+            raise TypeError("glasses must be GlassesSettings.")
+        if not isinstance(self.geometry, tuple) or any(
+            not isinstance(effect, GeometryParams) for effect in self.geometry
+        ):
+            raise TypeError("geometry must be an ordered tuple of GeometryParams.")
+        for name in _COLOR_ORDER:
+            selection = getattr(self, name)
+            if selection is None or isinstance(selection, TintParams):
+                continue
+            if not isinstance(selection, TintPresetRef):
+                raise TypeError(f"Invalid {name} selection.")
+            if get_preset(selection.identifier).effect_type != name:
+                raise ValueError(f"Preset {selection.identifier!r} does not apply to {name}.")
+
+    def tint(self, name: str) -> TintParams | None:
+        choice = getattr(self, name)
+        if isinstance(choice, TintPresetRef):
+            choice = get_preset(choice.identifier).parameters(choice.intensity)
+        if name == "lipstick" and isinstance(choice, TintParams):
+            return LipstickParams(choice.target_rgb, choice.intensity)
+        return choice
+
+    @property
+    def active_geometry(self) -> tuple[GeometryParams, ...]:
+        return tuple(
+            effect
+            for effect in self.geometry
+            if effect.intensity and effect.effect != GeometricEffect.NEUTRAL
+        )
+
+    @property
+    def needs_masks(self) -> bool:
+        return bool(self.skin and self.skin.intensity) or any(
+            choice and choice.intensity for choice in map(self.tint, _COLOR_ORDER)
+        )
+
+    @property
+    def needs_geometry(self) -> bool:
+        return self.needs_masks or bool(
+            self.active_geometry or (self.glasses and self.glasses.opacity)
+        )
+
+
+@dataclass(frozen=True)
+class GeometryDiagnostics:
+    active_pixels: int
+    max_displacement_px: float
+    minimum_cell_jacobian: float
+    maximum_cell_jacobian: float
+    nonpositive_cells: int
+    skipped_cues: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CacheInfo:
+    byte_limit: int
+    retained_array_bytes: int
+    stages: tuple[str, ...]
+
+
+@dataclass(frozen=True, eq=False)
+class RenderResult:
+    image: np.ndarray
+    effective_support: np.ndarray
+    changed_pixels: np.ndarray
+    geometry: GeometryDiagnostics | None
+    output_eyes: EyeAnchors | None
+    glasses_fit: GlassesFit | None
+    warnings: tuple[str, ...]
+    timings_ms: dict[str, float]
+    cache_hits: tuple[str, ...]
+    cache_misses: tuple[str, ...]
+    rgb_resampling_calls: int
+
+
+def _array_bytes(value: object) -> int:
+    seen: set[int] = set()
+
+    def measure(obj: object) -> int:
+        if id(obj) in seen:
+            return 0
+        seen.add(id(obj))
+        if isinstance(obj, np.ndarray):
+            root = obj
+            while isinstance(root.base, np.ndarray):
+                root = root.base
+            if root is not obj:
+                return measure(root)
+            return root.nbytes
+        if is_dataclass(obj) and not isinstance(obj, type):
+            return sum(measure(getattr(obj, field.name)) for field in fields(obj))
+        if isinstance(obj, tuple):
+            return sum(measure(item) for item in obj)
+        return 0
+
+    return measure(value)
+
+
+class _StageCache:
+    """One entry per stage, with aggregate retained array bytes bounded by LRU."""
+
+    def __init__(self, limit: int) -> None:
+        if type(limit) is not int or limit < 0:
+            raise ValueError("cache_budget_bytes must be a nonnegative integer.")
+        self.limit = limit
+        self.bytes = 0
+        self.entries: OrderedDict[str, tuple[object, object, int]] = OrderedDict()
+
+    def discard(self, name: str) -> None:
+        previous = self.entries.pop(name, None)
+        if previous is not None:
+            self.bytes -= previous[2]
+
+    def retain(self, *names: str) -> None:
+        for name in tuple(self.entries):
+            if name not in names:
+                self.discard(name)
+
+    def store(self, name: str, key: object, value: object) -> None:
+        self.discard(name)
+        size = _array_bytes(value)
+        if not self.limit or size > self.limit:
+            return
+        while self.bytes + size > self.limit:
+            self.discard(next(iter(self.entries)))
+        self.entries[name] = key, value, size
+        self.bytes += size
+
+
+class _RenderRun:
+    def __init__(self, cache: _StageCache, enabled: bool) -> None:
+        self.cache = cache
+        self.enabled = enabled
+        self.hits: list[str] = []
+        self.misses: list[str] = []
+        self.timings: dict[str, float] = {}
+        self.rgb_calls = 0
+
+    def stage(self, name: str, key: object, compute: Callable[[], T]) -> T:
+        entry = self.cache.entries.get(name) if self.enabled else None
+        if entry is not None and entry[0] == key:
+            self.cache.entries.move_to_end(name)
+            self.hits.append(name)
+            return cast(T, entry[1])
+        self.misses.append(name)
+        start = perf_counter_ns()
+        result = compute()
+        self.timings[name] = (perf_counter_ns() - start) / 1e6
+        if self.enabled:
+            self.cache.store(name, key, result)
+        return result
+
+
+@dataclass(frozen=True, eq=False)
+class _Frame:
+    image: np.ndarray
+    support: np.ndarray
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _WarpPlan:
+    warp: InverseWarp | None
+    geometry: GeometryDiagnostics | None
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, eq=False)
+class _Warped:
+    frame: _Frame
+    plan: _WarpPlan
+
+
+@dataclass(frozen=True, eq=False)
+class _Final:
+    frame: _Frame
+    changed: np.ndarray
+    geometry: GeometryDiagnostics | None
+    anchors: EyeAnchors | None
+    glasses_fit: GlassesFit | None
+
+
+class EffectComposer:
+    """Own one source and analysis snapshot, with bounded optional render caches."""
+
+    def __init__(
+        self,
+        image: np.ndarray,
+        geometry: FaceGeometry | None = None,
+        masks: SegmentationMasks | None = None,
+        *,
+        cache_budget_bytes: int = DEFAULT_CACHE_BYTES,
+    ) -> None:
+        if not isinstance(image, np.ndarray) or image.dtype != np.float32:
+            raise TypeError("Expected RGB float32.")
+        validate_image(image, allow_gray=False, require_unit_range=True)
+        self._source = image.copy(order="C")
+        self._source.setflags(write=False)
+        self._cache = _StageCache(cache_budget_bytes)
+        self.set_analysis(geometry, masks)
+
+    @property
+    def cache_info(self) -> CacheInfo:
+        return CacheInfo(self._cache.limit, self._cache.bytes, tuple(self._cache.entries))
+
+    def clear_cache(self) -> None:
+        self._cache.retain()
+
+    def source_image(self) -> np.ndarray:
+        return self._source.copy()
+
+    def _snapshot_masks(self, masks: SegmentationMasks | None) -> SegmentationMasks | None:
+        if masks is None:
+            return None
+        if not isinstance(masks, SegmentationMasks) or masks.image_shape != self._source.shape[:2]:
+            raise ValueError("Expected masks matching the source image.")
+        layers = {name: layer.copy(order="C") for name, layer in masks.as_dict().items()}
+        for layer in layers.values():
+            layer.setflags(write=False)
+        return SegmentationMasks(masks.image_shape, **layers, metadata=deepcopy(masks.metadata))
+
+    def _snapshot_geometry(self, geometry: FaceGeometry | None) -> FaceGeometry | None:
+        if geometry is not None and (
+            not isinstance(geometry, FaceGeometry) or geometry.image_shape != self._source.shape[:2]
+        ):
+            raise ValueError("Expected geometry matching the source image.")
+        return deepcopy(geometry)
+
+    def set_analysis(self, geometry: FaceGeometry | None, masks: SegmentationMasks | None) -> None:
+        """Replace geometry and masks by value, invalidating all dependent stages."""
+        geometry_snapshot = self._snapshot_geometry(geometry)
+        masks_snapshot = self._snapshot_masks(masks)
+        self._geometry = geometry_snapshot
+        self._masks = masks_snapshot
+        self.clear_cache()
+
+    def set_geometry(self, geometry: FaceGeometry | None) -> None:
+        """Replace geometry while retaining explicitly supplied source masks."""
+        self._geometry = self._snapshot_geometry(geometry)
+        self.clear_cache()
+
+    def set_masks(self, masks: SegmentationMasks | None) -> None:
+        """Replace only masks and keep source-geometry map and anchor caches."""
+        self._masks = self._snapshot_masks(masks)
+        self._cache.retain("geometry_map", "output_anchors")
+
+    def _color(self, run: _RenderRun, recipe: EffectRecipe) -> _Frame:
+        frame = _Frame(self._source, np.zeros(self._source.shape[:2], dtype=bool))
+        key: tuple[object, ...] = ()
+        if recipe.skin is not None and recipe.skin.intensity:
+            key = (recipe.skin, recipe.skin_scales)
+            frame = run.stage("skin", key, lambda: self._skin(run, frame, recipe))
+        for name in _COLOR_ORDER:
+            params = recipe.tint(name)
+            if params is not None and params.intensity:
+                key = (*key, name, params)
+                frame = run.stage(name, key, lambda f=frame, n=name, p=params: self._tint(f, n, p))
+        return frame
+
+    def _skin(self, run: _RenderRun, frame: _Frame, recipe: EffectRecipe) -> _Frame:
+        if self._masks is None:
+            return replace(frame, warnings=(*frame.warnings, "Skin effect requires source masks."))
+        assert recipe.skin is not None
+        prepared = run.stage(
+            "skin_decomposition",
+            recipe.skin_scales,
+            lambda: prepare_skin_texture(self._source, self._masks, scales=recipe.skin_scales),
+        )
+        result = apply_skin_texture(prepared, recipe.skin)
+        return _Frame(result.image, prepared.coverage > 0, frame.warnings)
+
+    def _tint(self, frame: _Frame, name: str, params: TintParams) -> _Frame:
+        if self._masks is None or (name == "blush" and self._geometry is None):
+            return replace(frame, warnings=(*frame.warnings, f"{name} requires source analysis."))
+        kwargs = {"geometry": self._geometry} if name == "blush" else {}
+        result = _COLOR_RENDERERS[name](frame.image, self._masks, params, **kwargs)
+        return _Frame(result.image, frame.support | (result.effective_mask > 0), frame.warnings)
+
+    def _make_warp(self, effects: tuple[GeometryParams, ...]) -> _WarpPlan:
+        if self._geometry is None:
+            return _WarpPlan(None, None, ("Face geometry is unavailable for the requested warp.",))
+        try:
+            compiled = compile_facial_warps(self._geometry, effects)
+            warp = compose_inverse_map(prepare_facial_map(compiled))
+        except UnsafeWarpError as exc:
+            return _WarpPlan(None, None, (f"Geometry skipped: {exc}",))
+        summary = GeometryDiagnostics(
+            int(np.count_nonzero(warp.support)),
+            float(warp.displacement.max(initial=0.0)),
+            float(warp.jacobian_min.min(initial=1.0)),
+            float(warp.jacobian_max.max(initial=1.0)),
+            int(np.count_nonzero(warp.jacobian_min <= 0)),
+            compiled.skipped,
+        )
+        warnings = tuple(f"Geometry cue unavailable: {name}" for name in compiled.skipped)
+        return _WarpPlan(warp, summary, warnings)
+
+    def _gather(
+        self, run: _RenderRun, recipe: EffectRecipe, effects: tuple[GeometryParams, ...]
+    ) -> _Warped:
+        frame = self._color(run, recipe)
+        plan = (
+            run.stage("geometry_map", effects, lambda: self._make_warp(effects))
+            if effects
+            else (_WarpPlan(None, None))
+        )
+        warnings = (*frame.warnings, *plan.warnings)
+        if plan.warp is None or plan.geometry is None or not plan.geometry.active_pixels:
+            return _Warped(replace(frame, warnings=warnings), plan)
+        warp = plan.warp
+        # Outside the warp footprint the map is identity. Inside it geometry
+        # already contributes support, even if a source color mask moves.
+        support = frame.support.copy()
+        support[warp.roi] |= warp.support
+        run.rgb_calls += 1
+        image = resample_rgb(frame.image, warp)
+        return _Warped(_Frame(image, support, warnings), plan)
+
+    def _anchors(self, warp: InverseWarp | None) -> tuple[EyeAnchors | None, str | None]:
+        source = EyeAnchors.from_geometry(self._geometry)
+        if source is None or warp is None:
+            return source, None
+        try:
+            destination = warp.transform_points(np.array((source.left, source.right)))
+        except (UnsafeWarpError, ValueError) as exc:
+            return None, f"Eye anchor transport unavailable: {exc}"
+        return replace(source, left=tuple(destination[0]), right=tuple(destination[1])), None
+
+    def _finish(self, run: _RenderRun, recipe: EffectRecipe) -> _Final:
+        effects = recipe.active_geometry
+        base_key = (
+            recipe.skin,
+            recipe.skin_scales,
+            *tuple(getattr(recipe, s) for s in _COLOR_ORDER),
+            effects,
+        )
+        warped = run.stage("warped_rgb", base_key, lambda: self._gather(run, recipe, effects))
+        frame, plan = warped.frame, warped.plan
+        anchors, warning = run.stage("output_anchors", effects, lambda: self._anchors(plan.warp))
+        if warning:
+            frame = replace(frame, warnings=(*frame.warnings, warning))
+        fit = None
+        if recipe.glasses is not None and recipe.glasses.opacity:
+            glasses = run.stage(
+                "glasses",
+                (base_key, recipe.glasses),
+                lambda: render_glasses(frame.image, anchors, recipe.glasses),
+            )
+            warnings = (*frame.warnings, glasses.warning) if glasses.warning else frame.warnings
+            frame = _Frame(glasses.image, frame.support | (glasses.alpha > 0), warnings)
+            fit = glasses.fit
+        changed = np.any(frame.image != self._source, axis=2)
+        return _Final(frame, changed, plan.geometry, anchors, fit)
+
+    def render(self, recipe: EffectRecipe, *, use_cache: bool = True) -> RenderResult:
+        if not isinstance(recipe, EffectRecipe):
+            raise TypeError("Expected EffectRecipe.")
+        run = _RenderRun(self._cache, use_cache)
+        start = perf_counter_ns()
+        result = run.stage("final", recipe, lambda: self._finish(run, recipe))
+        frame = result.frame
+        image = frame.image.copy()
+        support = frame.support.copy()
+        changed = result.changed.copy()
+        run.timings["total"] = (perf_counter_ns() - start) / 1e6
+        return RenderResult(
+            image,
+            support,
+            changed,
+            result.geometry,
+            result.anchors,
+            result.glasses_fit,
+            frame.warnings,
+            run.timings,
+            tuple(run.hits),
+            tuple(run.misses),
+            run.rgb_calls,
+        )
