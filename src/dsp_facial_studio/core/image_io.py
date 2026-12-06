@@ -162,14 +162,20 @@ def load_image(path: str | Path, *, max_dimension: int | None = None) -> np.ndar
     else:
         raise ValueError(f"Unsupported decoded image shape {decoded.shape} for {file_path}")
 
-    normalized = normalize_image(rgb, clip=True)
+    return fit_image_dimensions(normalize_image(rgb, clip=True), max_dimension)
+
+
+def fit_image_dimensions(image: np.ndarray, max_dimension: int | None = None) -> np.ndarray:
+    """Fit a canonical RGB image within a longest-side limit using area sampling."""
     if max_dimension is not None:
-        height, width = normalized.shape[:2]
+        if max_dimension <= 0:
+            raise ValueError("max_dimension must be positive.")
+        height, width = image.shape[:2]
         longest = max(height, width)
         if longest > max_dimension:
             scale = max_dimension / float(longest)
             new_w = max(1, int(round(width * scale)))
             new_h = max(1, int(round(height * scale)))
-            resized = cv2.resize(normalized, (new_w, new_h), interpolation=cv2.INTER_AREA)
-            normalized = np.clip(resized, 0.0, 1.0).astype(np.float32, copy=False)
-    return np.ascontiguousarray(normalized, dtype=np.float32)
+            resized = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_AREA)
+            image = np.clip(resized, 0.0, 1.0).astype(np.float32, copy=False)
+    return np.ascontiguousarray(image, dtype=np.float32)
