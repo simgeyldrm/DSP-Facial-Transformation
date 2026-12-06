@@ -23,6 +23,7 @@ from dsp_facial_studio.vision.contracts import (
     SegmentationMasks,
     mask_support_slices,
 )
+from dsp_facial_studio.vision.legacy_landmarks import LegacyReference, geometry_reference
 from dsp_facial_studio.vision.model_registry import ModelIntegrityError
 from dsp_facial_studio.vision.onnx_provider import (
     OnnxFaceLandmarkerProvider,
@@ -30,7 +31,7 @@ from dsp_facial_studio.vision.onnx_provider import (
 )
 from dsp_facial_studio.vision.segmentation import ClassicalSegmentationProvider
 
-ProviderChoice = Literal["classical_haar", "onnx_landmarker", "manual"]
+ProviderChoice = Literal["classical_haar", "onnx_landmarker", "manual", "classical_parts"]
 MaskSelection = Literal[
     "combined",
     "face_oval",
@@ -83,6 +84,7 @@ class InspectionResult:
     total_ms: float
     missing_face: bool
     provider_warning: str | None = None
+    legacy: LegacyReference | None = None
 
 
 def _blend_mask_layer(
@@ -147,6 +149,8 @@ def render_inspection_overlay(
                     col_rgb = (0, 255, 120)
                 elif src == "manual":
                     col_rgb = (255, 80, 220)
+                elif src == "heuristic":
+                    col_rgb = (95, 195, 255)
                 else:
                     col_rgb = (255, 165, 0)
                 cv2.circle(
@@ -159,6 +163,31 @@ def render_inspection_overlay(
                 )
 
     return (out_u8.astype(np.float32)) / np.float32(255.0)
+
+
+def draw_legacy_overlay(image: np.ndarray, reference: LegacyReference) -> np.ndarray:
+    """Draw legacy rectangles and numbers onto an existing overlay."""
+    marked = np.rint(image * 255).astype(np.uint8)
+    colors = {
+        "detected": (0, 255, 120),
+        "heuristic": (95, 195, 255),
+        "manual": (255, 80, 220),
+        "estimated": (255, 165, 0),
+    }
+    for _, (x, y, w, h), source in reference.parts:
+        if source != "unavailable":
+            cv2.rectangle(
+                marked, (round(x), round(y)), (round(x + w), round(y + h)), colors[source], 1
+            )
+    for point in reference.points:
+        if point.xy is not None:
+            x, y = (round(v) for v in point.xy)
+            color = colors[point.source]
+            cv2.circle(marked, (x, y), 3, color, -1, cv2.LINE_AA)
+            origin = (min(x + 5, marked.shape[1] - 13), max(10, y - 4))
+            cv2.putText(marked, str(point.number), origin, 0, 0.42, (20, 20, 20), 3, cv2.LINE_AA)
+            cv2.putText(marked, str(point.number), origin, 0, 0.42, color, 1, cv2.LINE_AA)
+    return marked.astype(np.float32) / np.float32(255)
 
 
 class GeometryInspectorEngine:
@@ -205,8 +234,8 @@ class GeometryInspectorEngine:
     def available_providers(self) -> tuple[ProviderChoice, ...]:
         """Return selectable providers. The optional model is checked on first use."""
         if self._enable_onnx:
-            return ("classical_haar", "manual", "onnx_landmarker")
-        return ("classical_haar", "manual")
+            return ("classical_haar", "manual", "onnx_landmarker", "classical_parts")
+        return ("classical_haar", "manual", "classical_parts")
 
     @property
     def onnx_unavailable_reason(self) -> str | None:
@@ -250,6 +279,8 @@ class GeometryInspectorEngine:
             if provider == "onnx_landmarker":
                 warning = f"ONNX unavailable. Using Haar. {self._onnx_error}"
                 provider = "classical_haar"
+            if provider == "classical_parts" and provider not in self._providers:
+                self._providers[provider] = ClassicalHaarGeometryProvider(localize_parts=True)
             geometry = self._providers[provider].detect(img_rgb, manual_box=manual_box)
             return geometry, provider, warning
 
@@ -304,6 +335,7 @@ class GeometryInspectorEngine:
             total_ms=(t2 - t0) * 1000.0,
             missing_face=geometry is None,
             provider_warning=warning,
+            legacy=geometry_reference(geometry) if geometry is not None else None,
         )
 
     def close(self) -> None:

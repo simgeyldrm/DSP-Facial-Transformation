@@ -36,7 +36,7 @@ from dsp_facial_studio.vision.contracts import (
 from dsp_facial_studio.vision.model_registry import ModelIntegrityError
 from dsp_facial_studio.vision.onnx_provider import OptionalProviderUnavailableError
 
-_PROVIDER_NAMES = ("classical_haar", "manual", "onnx_landmarker")
+_PROVIDER_NAMES = ("classical_haar", "manual", "onnx_landmarker", "classical_parts")
 _PROVIDER_ERRORS = (
     OptionalProviderUnavailableError,
     ModelIntegrityError,
@@ -177,7 +177,9 @@ class StillImageSession:
     ) -> None:
         self._ensure_open()
         if name not in _PROVIDER_NAMES or (name == "onnx_landmarker" and not self._enable_onnx):
-            raise ValueError("Select Haar, manual, or explicitly enabled ONNX geometry.")
+            raise ValueError(
+                "Select Haar, classical facial parts, manual, or explicitly enabled ONNX geometry."
+            )
         if type(fallback) is not bool:
             raise TypeError("fallback must be a boolean.")
         box = None
@@ -223,11 +225,12 @@ class StillImageSession:
             if name == "onnx_landmarker" and self._failed_onnx is not None:
                 raise OptionalProviderUnavailableError(self._failed_onnx)
             if name not in self._providers:
-                self._providers[name] = (
-                    ClassicalHaarGeometryProvider()
-                    if name == "classical_haar"
-                    else OnnxFaceLandmarkerProvider(allow_download=False)
-                )
+                if name == "classical_parts":
+                    self._providers[name] = ClassicalHaarGeometryProvider(localize_parts=True)
+                elif name == "classical_haar":
+                    self._providers[name] = ClassicalHaarGeometryProvider()
+                else:
+                    self._providers[name] = OnnxFaceLandmarkerProvider(allow_download=False)
             provider = self._providers[name]
         self._geometry_calls += 1
         return provider.detect(image)

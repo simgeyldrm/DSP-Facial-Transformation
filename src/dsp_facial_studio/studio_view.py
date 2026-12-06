@@ -166,7 +166,13 @@ class ComparisonView(QWidget):
                 )
             )
         for _, (x, y), source in self._points:
-            color = {"manual": "#8ef6d1", "detected": "#78b8ff", "estimated": "#ffd484"}[source]
+            color = {
+                "manual": "#8ef6d1",
+                "detected": "#78b8ff",
+                "estimated": "#ffd484",
+                "heuristic": "#c5a5ff",
+                "unavailable": "#a0a7b3",
+            }[source]
             painter.setPen(QPen(QColor(color), 2))
             painter.drawEllipse(self.image_to_widget(0, QPointF(x, y)), 3, 3)
 

@@ -416,18 +416,27 @@ class StillStudio(QWidget):
             sources = [source for _, _, source in result.landmarks]
             summary = " · ".join(
                 f"{sources.count(name)} {name}"
-                for name in ("detected", "estimated", "manual")
+                for name in ("detected", "heuristic", "estimated", "manual", "unavailable")
                 if name in sources
             )
             provider_detail += f"   ·   {summary}"
-            self.geometry.provenance.setToolTip(
-                "\n".join(
-                    f"{name.replace('_', ' ')} ({xy[0]:.1f}, {xy[1]:.1f}) · {source}"
-                    for name, xy, source in result.landmarks
-                )
+            anchors = {name: source for name, _, source in result.landmarks}
+            nose = anchors.get("nose_tip", "unavailable")
+            mouth = anchors.get("mouth_center", "unavailable")
+            part_status = f"Nose: {nose} · Mouth: {mouth}"
+            diagnostics = [
+                f"{name.replace('_', ' ')} ({xy[0]:.1f}, {xy[1]:.1f}) · {source}"
+                for name, xy, source in result.landmarks
+            ]
+            diagnostics.extend(
+                f"{part.name}: {part.reason}" for part in result.parts if part.reason
             )
+            if result.legacy:
+                diagnostics.extend(("", result.legacy.describe()))
+            self.geometry.provenance.setToolTip("\n".join(diagnostics))
             self.geometry.provenance.setText(
-                f"{summary}\nDetected · blue    Estimated · amber    Manual · mint"
+                f"{summary}\n{part_status}\n"
+                "Detected · blue    Heuristic · violet    Estimated · amber    Manual · mint"
             )
         else:
             self.provenance_reset()

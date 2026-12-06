@@ -16,6 +16,7 @@ from dsp_facial_studio.app import VerticalSliceEngine, create_main_window, defau
 from dsp_facial_studio.effects.composition import EffectRecipe
 from dsp_facial_studio.effects.expressions import GeometricEffect
 from dsp_facial_studio.still_session import StillImageSession
+from dsp_facial_studio.vision.classical import ClassicalHaarGeometryProvider
 from dsp_facial_studio.vision.inspector import GeometryInspectorEngine
 
 SAMPLE = default_sample_path()
@@ -642,6 +643,74 @@ def test_glasses_opacity_reuses_analysis_and_geometric_rgb(make_window, monkeypa
         assert studio.latest.calls == calls
         assert {"warped_rgb", "output_anchors"} <= set(studio.latest.cache_hits)
         assert remap.call_count == 1
+
+
+def test_classical_parts_runs_on_still_worker_and_manual_revision_supersedes_it(
+    make_window, monkeypatch
+):
+    entered, release = Event(), Event()
+    thread_ids = []
+    detect = ClassicalHaarGeometryProvider.detect
+
+    def guarded(provider, image, **kwargs):
+        if provider.name == "classical_parts":
+            thread_ids.append(get_ident())
+            entered.set()
+            assert release.wait(8), "Test did not release classical part detection"
+        return detect(provider, image, **kwargs)
+
+    monkeypatch.setattr(ClassicalHaarGeometryProvider, "detect", guarded)
+    studio = make_window(lazy=True).still
+    load(studio)
+    studio.categories.setCurrentRow(studio.pages.count() - 1)
+    geometry = studio.geometry
+    try:
+        geometry.provider.setCurrentIndex(geometry.provider.findData("classical_parts"))
+        studio.apply_geometry()
+        wait_for(entered.is_set)
+        geometry.provider.setCurrentIndex(geometry.provider.findData("manual"))
+        geometry.box.setText("120,105,220,220")
+        geometry.anchor.setCurrentIndex(geometry.anchor.findData("nose_tip"))
+        geometry.point.setText("220,235")
+        studio.apply_geometry()
+        assert studio.dispatcher.pending_count == 1
+    finally:
+        release.set()
+    wait_for(lambda: studio.export_ready)
+    assert thread_ids and all(tid != get_ident() for tid in thread_ids)
+    assert studio.latest.provider == "manual"
+    assert studio.latest.legacy.points[2].source == "manual"
+    assert studio.latest.legacy.points[2].xy == (220.0, 235.0)
+    assert "Nose: manual" in geometry.provenance.text()
+    assert studio.latest.calls.geometry == 2
+    assert studio.stale_results >= 1
+
+
+def test_inspector_legacy_overlay_uses_cached_geometry(make_window, monkeypatch):
+    window = make_window(lazy=True)
+    window.tabs.setCurrentIndex(3)
+    wait_for(lambda: window._last_inspection is not None)
+    combo = window.provider_combo
+    combo.setCurrentIndex(combo.findData("classical_parts"))
+    wait_for(
+        lambda: (
+            window._last_inspection is not None
+            and window._last_inspection.provider_name == "classical_parts"
+        )
+    )
+    accepted = window._last_inspection
+    initial = window.insp_out_item.image.copy()
+    callback = Mock(side_effect=AssertionError("Overlay should reuse analysis"))
+    monkeypatch.setattr(ClassicalHaarGeometryProvider, "detect", callback)
+    window.legacy_cb.setChecked(True)
+    assert window.legacy_points.isVisible()
+    text = window.legacy_points.toPlainText()
+    assert "leftEye" in text and "rightCheek" in text and "noseTip" in text
+    assert not np.array_equal(initial, window.insp_out_item.image)
+    window.legacy_cb.setChecked(False)
+    np.testing.assert_array_equal(initial, window.insp_out_item.image)
+    assert window._last_inspection is accepted
+    callback.assert_not_called()
 
 
 def test_manual_first_corner_clears_when_picking_is_cancelled(make_window):
