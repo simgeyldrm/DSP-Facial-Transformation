@@ -20,6 +20,7 @@ results/
 test_results/
 exports/
 private_images/
+models/
 
 # Secrets & local credentials
 .env

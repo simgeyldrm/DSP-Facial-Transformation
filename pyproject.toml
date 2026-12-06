@@ -11,6 +11,11 @@ dependencies = [
     "pyqtgraph>=0.13.7,<1.0",
 ]
 
+[project.optional-dependencies]
+ml = [
+    "onnxruntime>=1.20,<2.0",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3,<9.0",
