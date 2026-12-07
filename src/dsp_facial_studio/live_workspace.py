@@ -15,16 +15,16 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
 from dsp_facial_studio.camera import CameraSettings, FrameSource, OpenCVCameraSource
+from dsp_facial_studio.camera_devices import CameraDeviceCatalogue, CameraSelector
 from dsp_facial_studio.effects.composition import TintPresetRef
 from dsp_facial_studio.effects.glasses import GlassesSettings
 from dsp_facial_studio.live_session import LiveRecipe, LiveResult, LiveSession, LiveState, LiveStats
-from dsp_facial_studio.studio_controls import ControlCard, PresetCard, combo, note
+from dsp_facial_studio.studio_controls import PresetCard, combo, note
 from dsp_facial_studio.studio_view import ComparisonView
 from dsp_facial_studio.studio_worker import DisplayFrame
 
@@ -64,6 +64,8 @@ class LiveWorkspace(QWidget):
         self,
         source_factory: Callable[[CameraSettings], FrameSource] | None = None,
         session_factory: Callable[..., LiveSession] = LiveSession,
+        *,
+        device_catalogue: CameraDeviceCatalogue | None = None,
     ) -> None:
         super().__init__()
         self._source_factory = source_factory or self._camera_source
@@ -84,8 +86,10 @@ class LiveWorkspace(QWidget):
         self._timer = QTimer(self, interval=16)
         self._timer.timeout.connect(self._poll)
 
-        self.device = QSpinBox()
-        self.device.setRange(0, 999)
+        if device_catalogue is None and not self._synthetic:
+            device_catalogue = CameraDeviceCatalogue()
+        self.camera_selector = CameraSelector(device_catalogue)
+        self.device = self.camera_selector.manual_index
         self.resolution = combo((("480 pixels", 480), ("640 pixels", 640)))
         self.start_button = QPushButton("Start camera")
         self.start_button.setProperty("accent", True)
@@ -108,6 +112,8 @@ class LiveWorkspace(QWidget):
         self.lipstick.changed.connect(self._change_recipe)
         self.glasses.changed.connect(self._change_recipe)
         self._build_layout()
+        self.camera_selector.changed.connect(self._source_settings_changed)
+        self.device.valueChanged.connect(self._source_settings_changed)
         self._refresh_controls()
 
     @staticmethod
@@ -137,8 +143,7 @@ class LiveWorkspace(QWidget):
         images.addWidget(self.compare, 1)
         images.addWidget(self.frame_status)
         body.addLayout(images, 1)
-        camera = ControlCard("Source settings")
-        camera.add("Device index", self.device)
+        camera = self.camera_selector
         camera.add("Preview long side", self.resolution)
         camera.add("", self.snapshot_button)
         camera.add("", note("Capture transfers the original preview to Still Studio."))
@@ -166,6 +171,10 @@ class LiveWorkspace(QWidget):
             self.stop()
         self._refresh_controls()
 
+    def _source_settings_changed(self) -> None:
+        self._restart = False
+        self._refresh_controls()
+
     def _change_recipe(self) -> None:
         lipstick = self.lipstick.value()
         glasses = self.glasses.value()
@@ -186,7 +195,12 @@ class LiveWorkspace(QWidget):
             self._refresh_controls()
 
     def start(self) -> bool:
-        if not self._active or self._closing or self._session is not None:
+        if (
+            not self._active
+            or self._closing
+            or self._session is not None
+            or not self.camera_selector.manual
+        ):
             return False
         camera = CameraSettings(device=self.device.value())
         try:
@@ -280,7 +294,9 @@ class LiveWorkspace(QWidget):
         if stats.error or stats.capture_ended:
             self._error = stats.error or "The source ended unexpectedly."
             if stats.state is LiveState.CAMERA_FAILURE and stats.source_properties is None:
-                self._error += " Check the device index, Windows camera access and other apps."
+                self._error += (
+                    " Check the manual OpenCV index, Windows camera permissions and other apps."
+                )
             self.state = CameraLifecycle.FAILED
             self._clear_pair()
             self.frame_status.setText(self._error)
@@ -360,8 +376,9 @@ class LiveWorkspace(QWidget):
         self.status.setText(f"{self.state}{suffix}")
         vacant = self._session is None
         usable = self._active and not self._closing
-        for control in (self.device, self.resolution, self.start_button):
-            control.setEnabled(usable and vacant)
+        self.camera_selector.set_selectable(usable and vacant)
+        self.resolution.setEnabled(usable and vacant)
+        self.start_button.setEnabled(usable and vacant and self.camera_selector.manual)
         self.stop_button.setEnabled(
             usable and not vacant and self.state is not CameraLifecycle.STOPPING
         )
@@ -370,15 +387,13 @@ class LiveWorkspace(QWidget):
         self.lipstick.setEnabled(usable)
         self.glasses.setEnabled(usable)
         if self.state is CameraLifecycle.INACTIVE:
-            self.frame_status.setText("Choose a device index and start to open the source.")
+            self.frame_status.setText("The camera stays closed until you choose Start camera.")
         elif self.state is CameraLifecycle.FAILED:
             self.frame_status.setText(self._error)
 
     def _show_dimensions(self) -> None:
         if self._requested is None:
-            self.dimensions.setText(
-                "Camera remains closed until Start. Device indices are not probed."
-            )
+            self.dimensions.setText("Device discovery does not open a stream.")
             return
         settings, stats = self._requested, self.stats
 
