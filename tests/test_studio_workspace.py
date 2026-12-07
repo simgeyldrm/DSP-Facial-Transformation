@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from threading import Event, get_ident
 from unittest.mock import Mock
 
@@ -80,6 +81,141 @@ def load(studio, path=SAMPLE):
 
 def pixels(frame):
     return np.frombuffer(frame.pixels, dtype=np.uint8).reshape((*frame.hw, 3))
+
+
+def test_scientific_metrics_exact_display_and_current_report_export(make_window, tmp_path):
+    studio = make_window().still
+    initial = load(studio)
+    assert not studio.metrics_ready
+    assert studio.quality.values["PSNR"].text() == "—"
+    assert studio.calculate_metrics()
+    wait_for(lambda: studio.metrics_ready)
+    result = studio.metrics_result
+    first = result.measurements
+    assert studio.latest is initial
+    assert result.calls.geometry == 1 and result.calls.segmentation == 0
+    assert "0.00%" in studio.quality.values["Changed pixels"].text()
+    assert "∞ dB" in studio.quality.values["PSNR"].text()
+    assert first.face_ssim.value == pytest.approx(1)
+    assert "Classical Haar" in studio.quality.region.text()
+    target = tmp_path / "measurements.json"
+    assert studio.export_current_metrics(target)
+    wait_for(lambda: studio.export_ready and target.exists())
+
+    def reject_nonstandard(literal):
+        raise ValueError(literal)
+
+    record = json.loads(target.read_text(encoding="utf-8"), parse_constant=reject_nonstandard)
+    assert record["schema_version"] == 1
+    assert record["render_revision"] == initial.request.revision
+    assert record["measurements"]["psnr"]["value"] is None
+    assert record["measurements"]["psnr"]["status"] == "positive_infinity"
+    assert record["native_shape_hw"] == list(initial.native_hw)
+    assert record["measurements"]["working_shape_hw"] == list(initial.original.hw)
+    assert str(SAMPLE) not in target.read_text(encoding="utf-8")
+    studio.controls.lipstick.enabled.setChecked(True)
+    assert not studio.export_current_metrics(tmp_path / "stale.json")
+    wait_for(lambda: studio.export_ready)
+    assert studio.calculate_metrics()
+    wait_for(lambda: studio.metrics_ready)
+    assert studio.metrics_result.measurements.psnr.value < float("inf")
+    assert studio.metrics_result.calls.geometry == 1
+    assert studio.metrics_result.calls.segmentation == 1
+    edited = tmp_path / "edited.json"
+    assert studio.export_current_metrics(edited)
+    wait_for(lambda: studio.export_ready and edited.exists())
+    record = json.loads(edited.read_text(encoding="utf-8"))
+    assert record["recipe"]["lipstick"]["intensity"] > 0
+    assert record["render_revision"] == studio.latest.request.revision
+
+
+def test_metrics_missing_geometry_and_manual_flat_face(make_window, tmp_path, monkeypatch):
+    monkeypatch.setattr(ClassicalHaarGeometryProvider, "detect", lambda *_: None)
+    flat = tmp_path / "flat.png"
+    assert cv2.imwrite(str(flat), np.full((64, 80, 3), 91, np.uint8))
+    studio = make_window().still
+    load(studio, flat)
+    assert studio.calculate_metrics()
+    wait_for(lambda: studio.metrics_ready)
+    assert "no source face" in studio.quality.values["Face SSIM"].text()
+    assert "Unavailable" in studio.quality.values["Face correlation"].text()
+    studio.geometry.provider.setCurrentIndex(studio.geometry.provider.findData("manual"))
+    studio.geometry.box.setText("1, 2, 40, 43")
+    studio.apply_geometry()
+    wait_for(lambda: studio.export_ready)
+    assert not studio.metrics_ready
+    assert studio.calculate_metrics()
+    wait_for(lambda: studio.metrics_ready)
+    report = studio.metrics_result.measurements
+    assert report.face_region.bounds_xyxy == (1, 2, 42, 46)
+    assert report.face_correlation.status == "zero_variance"
+    assert "Undefined" in studio.quality.values["Face correlation"].text()
+    assert "Manual geometry" in studio.quality.region.text()
+
+
+@pytest.mark.parametrize("change", ["recipe", "image", "geometry", "reset", "close"])
+def test_stale_or_closing_metrics_are_ignored(make_window, monkeypatch, change):
+    started, release = Event(), Event()
+    original_measure = StillImageSession.measure_render
+    measure_threads = []
+
+    def slow_measure(session, rendered_image):
+        measure_threads.append(get_ident())
+        started.set()
+        assert release.wait(8)
+        return original_measure(session, rendered_image)
+
+    monkeypatch.setattr(StillImageSession, "measure_render", slow_measure)
+    window = make_window()
+    studio = window.still
+    load(studio)
+    old = studio.latest.request
+    emitted = []
+    studio.metrics_finished.connect(emitted.append)
+    try:
+        assert studio.calculate_metrics()
+        wait_for(started.is_set)
+        assert measure_threads[0] != get_ident()
+        assert not studio.calculate_metrics()
+        if change == "recipe":
+            studio.controls.lipstick.enabled.setChecked(True)
+            studio.controls.lipstick.amount.slider.setValue(60)
+        elif change == "image":
+            studio.load_path(SAMPLE)
+        elif change == "geometry":
+            studio.apply_geometry()
+        elif change == "reset":
+            studio.reset_all()
+        else:
+            window.close()
+        assert studio.dispatcher.pending_count <= 1
+        assert not studio.metrics_ready
+    finally:
+        release.set()
+    if change == "close":
+        wait_for(lambda: not window.isVisible())
+    else:
+        wait_for(lambda: studio.export_ready and studio.latest.request.revision > old.revision)
+        assert studio.stale_results >= 1
+        assert studio.quality.values["PSNR"].text() == "—"
+        if change == "reset":
+            assert studio.latest.processed.pixels == studio.latest.original.pixels
+    assert not emitted
+
+
+def test_metrics_worker_failure_preserves_render_and_allows_retry(make_window, monkeypatch):
+    window = make_window()
+    studio = window.still
+    prior = load(studio)
+    real = StillImageSession.measure_render
+    with monkeypatch.context() as scope:
+        scope.setattr(StillImageSession, "measure_render", Mock(side_effect=ValueError("fixture")))
+        assert studio.calculate_metrics()
+        wait_for(lambda: "failed" in studio.quality.message.text().lower())
+    assert studio.latest is prior and studio.export_ready and not studio.metrics_ready
+    assert StillImageSession.measure_render is real
+    assert studio.calculate_metrics()
+    wait_for(lambda: studio.metrics_ready)
 
 
 def test_shell_navigation_retains_scientific_workspaces_and_uses_classical_defaults(

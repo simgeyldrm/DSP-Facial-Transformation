@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
@@ -20,7 +21,13 @@ from dsp_facial_studio.effects.composition import (
     EffectRecipe,
     RenderResult,
 )
-from dsp_facial_studio.effects.metrics import StillDiagnostics, analyze_still
+from dsp_facial_studio.effects.metrics import (
+    QualityMeasurements,
+    StillDiagnostics,
+    analyze_still,
+    measure_quality,
+    measurement_payload,
+)
 from dsp_facial_studio.vision import (
     ClassicalHaarGeometryProvider,
     ClassicalSegmentationProvider,
@@ -326,6 +333,34 @@ class StillImageSession:
         original, final = self.compare()
         return analyze_still(original, final, cutoff_ratio=cutoff_ratio)
 
+    def measure_render(self, rendered_image: np.ndarray) -> QualityMeasurements:
+        """Use the caller-owned accepted float32 render, with source geometry on demand."""
+        image, _ = self._require_image()
+        self.prepare_geometry()
+        return measure_quality(image, rendered_image, self._face)
+
+    def export_measurements(
+        self, path: str | Path, report: QualityMeasurements, *, source_id: int, revision: int
+    ) -> None:
+        """Serialize metadata only; the Still worker checks render ownership and revision."""
+        self._require_image()
+        target = Path(path).resolve()
+        if target.suffix.lower() != ".json":
+            raise ValueError("Select a JSON measurement report.")
+        payload = {
+            "schema_version": 1,
+            "source_id": source_id,
+            "render_revision": revision,
+            "native_shape_hw": self.native_shape,
+            "recipe": self._recipe_manifest(),
+            "requested_provider": self._settings.name,
+            "used_provider": self._provider_used,
+            "measurements": measurement_payload(report),
+        }
+        encoded = json.dumps(payload, allow_nan=False, indent=2)
+        with target.open("x", encoding="utf-8", newline="\n") as handle:
+            handle.write(encoded + "\n")
+
     def export(self, path: str | Path, *, allow_working_resolution: bool = False) -> dict:
         """Write selected output once. Return its local recipe/resolution manifest."""
         image, _ = self._require_image()
@@ -346,6 +381,20 @@ class StillImageSession:
             raise OSError("OpenCV failed to encode the selected image.")
         with target.open("xb") as handle:
             handle.write(data.tobytes())
+        return {
+            "path": str(target),
+            "native_shape_hw": self._native_shape,
+            "working_shape_hw": image.shape[:2],
+            "export_shape_hw": result.image.shape[:2],
+            "encoding": "8-bit display-referred sRGB assumption; no source metadata copied",
+            "requested_provider": self._settings.name,
+            "used_provider": self._provider_used,
+            "recipe": self._recipe_manifest(),
+            "warnings": result.warnings,
+            "changed_pixel_count": int(np.count_nonzero(result.changed_pixels)),
+        }
+
+    def _recipe_manifest(self) -> dict:
         recipe = asdict(self._recipe)
         if not self._recipe.age or not any(
             (self._recipe.age.wrinkles, self._recipe.age.hair_gray, self._recipe.age.geometry)
@@ -358,18 +407,7 @@ class StillImageSession:
             for name in ("hair_tint", "lipstick", "eyeshadow", "blush")
             if (tint := self._recipe.tint(name)) is not None
         }
-        return {
-            "path": str(target),
-            "native_shape_hw": self._native_shape,
-            "working_shape_hw": image.shape[:2],
-            "export_shape_hw": result.image.shape[:2],
-            "encoding": "8-bit display-referred sRGB assumption; no source metadata copied",
-            "requested_provider": self._settings.name,
-            "used_provider": self._provider_used,
-            "recipe": recipe,
-            "warnings": result.warnings,
-            "changed_pixel_count": int(np.count_nonzero(result.changed_pixels)),
-        }
+        return recipe
 
     def close(self) -> None:
         if self._closed:
