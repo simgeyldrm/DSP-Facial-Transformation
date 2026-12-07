@@ -24,6 +24,7 @@ from dsp_facial_studio.effects.catalog import get_preset
 from dsp_facial_studio.effects.contracts import LipstickParams
 from dsp_facial_studio.effects.glasses import EyeAnchors, GlassesSettings, render_glasses
 from dsp_facial_studio.effects.makeup import render_lipstick
+from dsp_facial_studio.effects.pose_glasses import render_pose_glasses
 from dsp_facial_studio.live_analysis import (
     KeyframeAnalysis,
     LiveAnalyzer,
@@ -174,13 +175,25 @@ class LiveRenderer:
                     if support.any():
                         applied.append("lipstick")
             if recipe.glasses and recipe.glasses.opacity:
-                fitted = render_glasses(image, projection.eyes, recipe.glasses)
-                if fitted.warning:
-                    warnings.append(fitted.warning)
-                if fitted.fit is not None:
-                    image = fitted.image
-                    support |= fitted.alpha > 0
-                    applied.append("glasses")
+                if projection.pose_warning:
+                    warnings.append(projection.pose_warning)
+                else:
+                    fitted = (
+                        render_pose_glasses(
+                            image,
+                            projection.glasses_pose,
+                            recipe.glasses,
+                            screen_transform=projection.transform,
+                        )
+                        if projection.glasses_pose is not None
+                        else render_glasses(image, projection.eyes, recipe.glasses)
+                    )
+                    if fitted.warning:
+                        warnings.append(fitted.warning)
+                    if fitted.fit is not None:
+                        image = fitted.image
+                        support |= fitted.alpha > 0
+                        applied.append("glasses")
         elif projection is not None and projection.reason:
             warnings.append(projection.reason)
         image.setflags(write=False)

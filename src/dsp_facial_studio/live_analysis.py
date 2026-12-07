@@ -18,6 +18,7 @@ from dsp_facial_studio.vision import (
     OnnxFaceLandmarkerProvider,
 )
 from dsp_facial_studio.vision.contracts import FaceGeometry, GeometryProvider, mask_support_slices
+from dsp_facial_studio.vision.head_pose import HeadPose, fit_geometry_pose
 from dsp_facial_studio.vision.model_registry import ModelIntegrityError
 from dsp_facial_studio.vision.onnx_provider import OptionalProviderUnavailableError
 
@@ -77,6 +78,8 @@ class KeyframeAnalysis:
     total_ms: float
     lip_warning: str | None = None
     geometry_warning: str | None = None
+    glasses_pose: HeadPose | None = None
+    pose_warning: str | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -88,6 +91,8 @@ class ProjectedAnalysis:
     reason: str | None = None
     lip_warning: str | None = None
     tracked_features: int = 0
+    glasses_pose: HeadPose | None = None
+    pose_warning: str | None = None
 
     @property
     def valid(self) -> bool:
@@ -137,11 +142,13 @@ class LiveAnalyzer:
         provider_factory: Callable[[], GeometryProvider] = ClassicalHaarGeometryProvider,
         *,
         fallback_factory: Callable[[], GeometryProvider] | None = None,
+        pose_glasses: bool = False,
     ) -> None:
         self._provider_factory = provider_factory
         self._fallback_factory = fallback_factory
         self._provider: GeometryProvider | None = None
         self._fallback_warning: str | None = None
+        self._pose_glasses = pose_glasses
         self._segmenter = ClassicalSegmentationProvider()
 
     def _detect(self, rgb: np.ndarray) -> FaceGeometry | None:
@@ -160,6 +167,11 @@ class LiveAnalyzer:
     def analyze(self, frame: LiveFrame, needs_lips: bool) -> KeyframeAnalysis:
         start = perf_counter_ns()
         face = self._detect(frame.rgb)
+        pose, pose_warning = (
+            fit_geometry_pose(face)
+            if self._pose_glasses and face is not None and face.provider_name == "onnx_landmarker"
+            else (None, None)
+        )
         detected = perf_counter_ns()
         lips, warning = None, None
         if face is not None and needs_lips:
@@ -195,6 +207,8 @@ class LiveAnalyzer:
             (perf_counter_ns() - start) / 1e6,
             warning,
             geometry_warning=self._fallback_warning,
+            glasses_pose=pose,
+            pose_warning=pose_warning,
         )
 
     def close(self) -> None:
@@ -206,7 +220,11 @@ class LiveAnalyzer:
 
 def hybrid_live_analyzer() -> LiveAnalyzer:
     """Create the opt-in analyzer for the existing live-session worker lane."""
-    return LiveAnalyzer(OnnxFaceLandmarkerProvider, fallback_factory=ClassicalHaarGeometryProvider)
+    return LiveAnalyzer(
+        OnnxFaceLandmarkerProvider,
+        fallback_factory=ClassicalHaarGeometryProvider,
+        pose_glasses=True,
+    )
 
 
 def _fit_similarity(first: np.ndarray, last: np.ndarray) -> np.ndarray | None:
@@ -358,7 +376,13 @@ def project_analysis(
     ident = np.eye(2, 3)
     if frame.sequence == keyframe.sequence:
         return ProjectedAnalysis(
-            eyes, mouth, keyframe.lips, ident, lip_warning=keyframe.lip_warning
+            eyes,
+            mouth,
+            keyframe.lips,
+            ident,
+            lip_warning=keyframe.lip_warning,
+            glasses_pose=keyframe.glasses_pose,
+            pose_warning=keyframe.pose_warning,
         )
     thumb = _thumbnail(frame.rgb)
     scene_delta = np.max(np.abs(thumb - keyframe.thumbnail), axis=2)
@@ -409,4 +433,6 @@ def project_analysis(
         matrix,
         lip_warning=warning,
         tracked_features=count,
+        glasses_pose=keyframe.glasses_pose,
+        pose_warning=keyframe.pose_warning,
     )

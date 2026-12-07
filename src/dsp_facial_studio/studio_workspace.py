@@ -65,6 +65,7 @@ class StillStudio(QWidget):
         sample: Path,
         *,
         enable_onnx: bool,
+        prefer_onnx: bool = False,
         make_session: Callable[[], StillImageSession] | None = None,
     ) -> None:
         super().__init__()
@@ -73,7 +74,10 @@ class StillStudio(QWidget):
         self._source_rgb: np.ndarray | None = None
         self._source_id = self._revision = 0
         self._recipe = EffectRecipe()
-        self._geometry = GeometryChoice()
+        self._default_geometry = (
+            GeometryChoice("onnx_landmarker") if enable_onnx and prefer_onnx else GeometryChoice()
+        )
+        self._geometry = self._default_geometry
         self._saving = self._closing = False
         self.stale_results = 0
         self.latest: StudioResult | None = None
@@ -97,6 +101,9 @@ class StillStudio(QWidget):
         self.quality.calculate.clicked.connect(self.calculate_metrics)
         self.quality.export.clicked.connect(self.export_metrics_dialog)
         self.geometry = GeometryCard(enable_onnx=enable_onnx)
+        self.geometry.provider.setCurrentIndex(
+            self.geometry.provider.findData(self._default_geometry.provider)
+        )
         self.geometry.apply_requested.connect(self.apply_geometry)
         self.compare = ComparisonView()
         self.geometry.overlay_changed.connect(self.compare.show_geometry)
@@ -238,7 +245,7 @@ class StillStudio(QWidget):
 
     @property
     def has_edits(self) -> bool:
-        return self._recipe != EffectRecipe() or self._geometry != GeometryChoice()
+        return self._recipe != EffectRecipe() or self._geometry != self._default_geometry
 
     @property
     def export_ready(self) -> bool:
@@ -369,8 +376,11 @@ class StillStudio(QWidget):
         if glasses is not None:
             self.controls.glasses.apply_value(glasses)
         self.geometry.reset()
+        self.geometry.provider.setCurrentIndex(
+            self.geometry.provider.findData(self._default_geometry.provider)
+        )
         self.provenance_reset()
-        self._recipe, self._geometry = self.controls.recipe(), GeometryChoice()
+        self._recipe, self._geometry = self.controls.recipe(), self._default_geometry
         self.compare.clear()
         self.size_label.clear()
         name = path.name if path is not None else "Camera snapshot"
