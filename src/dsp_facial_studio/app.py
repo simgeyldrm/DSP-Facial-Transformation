@@ -7,25 +7,24 @@ import math
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from threading import Event
+from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy.fft import fft2, fftshift
 
-from dsp_facial_studio.core.image_io import load_image, to_luma_raw
-from dsp_facial_studio.core.spatial_dsp import (
-    gaussian_blur,
-    high_boost_filter,
-    high_pass_residual,
-)
-from dsp_facial_studio.core.spectral import (
-    SpectralEnergyReport,
-    comparable_log_spectra,
-    compute_fft2,
-    spectral_energy_metrics,
+from dsp_facial_studio.core.image_io import load_image
+from dsp_facial_studio.core.spectral import compute_fft2
+from dsp_facial_studio.scientific_lab import (
+    FilterMode,
+    LabResult,
+    StillSnapshot,
+    VerticalSliceResult,
+    compare_snapshot,
+    evaluate_filter,
+    export_lab,
+    filter_diagnostics,
 )
 from dsp_facial_studio.vision.inspector import (
     GeometryInspectorEngine,
@@ -35,36 +34,18 @@ from dsp_facial_studio.vision.inspector import (
     draw_legacy_overlay,
     render_inspection_overlay,
 )
+from dsp_facial_studio.vision.legacy_landmarks import geometry_reference
 
 if TYPE_CHECKING:
     from dsp_facial_studio.camera import CameraSettings, FrameSource
     from dsp_facial_studio.live_session import LiveSession
     from dsp_facial_studio.still_session import StillImageSession
 
-FilterMode = Literal["gaussian", "high_pass", "high_boost"]
-
 
 def default_sample_path() -> Path:
     """Locate the bundled sample.jpg relative to the repository root."""
     repo_root = Path(__file__).resolve().parents[2]
     return repo_root / "sample.jpg"
-
-
-@dataclass(frozen=True)
-class VerticalSliceResult:
-    """Outputs from one non-destructive Phase 1 vertical slice evaluation."""
-
-    original: np.ndarray
-    processed: np.ndarray
-    display_processed: np.ndarray
-    original_spectrum_log: np.ndarray
-    processed_spectrum_log: np.ndarray
-    shared_log_max: float
-    energy_report: SpectralEnergyReport
-    elapsed_ms: float
-    mode: FilterMode
-    sigma: float
-    boost_gain: float
 
 
 class VerticalSliceEngine:
@@ -112,52 +93,20 @@ class VerticalSliceEngine:
         sigma: float = 2.0,
         mode: FilterMode = "gaussian",
         boost_gain: float = 1.0,
+        clip_boost: bool = True,
     ) -> VerticalSliceResult:
         """Run DSP filtering and spectral comparison without mutating the original."""
         if self._original is None or self._original_fft is None:
             raise RuntimeError("No image loaded.")
 
-        t0 = time.perf_counter()
-        if mode == "gaussian":
-            processed = gaussian_blur(self._original, sigma=sigma)
-            display_processed = processed
-        elif mode == "high_pass":
-            processed = high_pass_residual(self._original, sigma=sigma)
-            # Shift signed residual by +0.5 only for human visualization; metrics use signed array.
-            display_processed = np.clip(processed + 0.5, 0.0, 1.0).astype(np.float32)
-        elif mode == "high_boost":
-            processed = high_boost_filter(
-                self._original, sigma=sigma, boost_gain=boost_gain, clip=True
-            )
-            display_processed = processed
-        else:
-            raise ValueError(f"Unsupported filter mode: {mode}")
-
-        # Compute processed spectrum on signed/raw filtered luminance (before +0.5 display shift).
-        if mode == "high_pass":
-            luma_hp = to_luma_raw(processed)
-            proc_fft = fftshift(fft2(luma_hp))
-        else:
-            proc_fft = compute_fft2(processed)
-
-        orig_log, proc_log, shared_max = comparable_log_spectra(self._original_fft, proc_fft)
-        energy = spectral_energy_metrics(
-            self._original_fft, proc_fft, cutoff_ratio=self.cutoff_ratio
-        )
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
-        return VerticalSliceResult(
-            original=self._original,
-            processed=processed,
-            display_processed=display_processed,
-            original_spectrum_log=orig_log,
-            processed_spectrum_log=proc_log,
-            shared_log_max=shared_max,
-            energy_report=energy,
-            elapsed_ms=elapsed_ms,
+        return evaluate_filter(
+            self._original,
+            self._original_fft,
             mode=mode,
-            sigma=float(sigma),
-            boost_gain=float(boost_gain),
+            sigma=sigma,
+            boost_gain=boost_gain,
+            cutoff_ratio=self.cutoff_ratio,
+            clip_boost=clip_boost,
         )
 
 
@@ -200,6 +149,7 @@ def create_main_window(
 
     from dsp_facial_studio.live_session import LiveSession
     from dsp_facial_studio.live_workspace import LiveWorkspace
+    from dsp_facial_studio.studio_laboratory import LabPlots, frequency_rect
     from dsp_facial_studio.studio_science import ScienceLane, ScienceRequest
     from dsp_facial_studio.studio_theme import (
         STUDIO_STYLE,
@@ -227,7 +177,18 @@ def create_main_window(
         def __init__(self) -> None:
             super().__init__()
             self._dsp_source = (initial_source, 0)
+            self._lab_mode = "file"
+            self._lab_snapshot: StillSnapshot | None = None
+            self._lab_transfer: tuple[tuple[int, int], str, int] | None = None
+            self.lab_result: LabResult | None = None
+            self.lab_request_ms: float | None = None
+            self.lab_handoff_ms: float | None = None
+            self._lab_handoff_started: int | None = None
+            self._lab_submitted_ns = 0
+            self._lab_export: Path | None = None
+            self._lab_export_cancel: Event | None = None
             self._inspect_source = (inspector_source, 0)
+            self._inspect_snapshot: StillSnapshot | None = None
             self._dsp_request_id = self._inspect_request_id = 0
             self._overlay_revision = 0
             self._dsp_lane = ScienceLane(self, VerticalSliceEngine, engine)
@@ -258,6 +219,8 @@ def create_main_window(
                 default_sample_path(), enable_onnx=enable_onnx, make_session=still_session_factory
             )
             self.still.shutdown_finished.connect(self.close)
+            self.still.scientific_snapshot_finished.connect(self._lab_snapshot_finished)
+            self.still.revision_changed.connect(self._still_science_revision_changed)
             self.live = LiveWorkspace(live_source_factory, live_session_factory or LiveSession)
             self.live.snapshot_requested.connect(self._capture_live_snapshot)
             self.live.shutdown_finished.connect(self.close)
@@ -351,17 +314,43 @@ def create_main_window(
         def _build_dsp_tab(self) -> None:
             tab = QWidget()
             layout = QVBoxLayout(tab)
-
-            controls = QHBoxLayout()
+            sources = QHBoxLayout()
             self.load_btn = QPushButton("Load Image...")
             self.load_btn.clicked.connect(self._on_dsp_load_clicked)
-            controls.addWidget(self.load_btn)
+            sources.addWidget(self.load_btn)
+            self.lab_source = QComboBox()
+            self.lab_source.setAccessibleName("Laboratory analysis source")
+            for label, value in (
+                ("Local image", "file"),
+                ("Still Studio original", "original"),
+                ("Still Studio processed", "processed"),
+                ("Still Studio pair", "pair"),
+            ):
+                self.lab_source.addItem(label, value)
+            sources.addWidget(self.lab_source, 1)
+            self.lab_use_btn = QPushButton("Use source")
+            self.lab_use_btn.clicked.connect(self._use_lab_source)
+            sources.addWidget(self.lab_use_btn)
+            self.lab_inspect_btn = QPushButton("Inspect source")
+            self.lab_inspect_btn.clicked.connect(self._inspect_lab_source)
+            self.lab_inspect_btn.setEnabled(False)
+            sources.addWidget(self.lab_inspect_btn)
+            self.lab_export_btn = QPushButton("Export evidence…")
+            self.lab_export_btn.clicked.connect(self._lab_export_dialog)
+            self.lab_export_btn.setEnabled(False)
+            sources.addWidget(self.lab_export_btn)
+            layout.addLayout(sources)
 
+            controls = QHBoxLayout()
             controls.addWidget(QLabel("Filter:"))
             self.mode_combo = QComboBox()
             self.mode_combo.addItem("Gaussian LPF", "gaussian")
             self.mode_combo.addItem("High-Pass Residual", "high_pass")
             self.mode_combo.addItem("High-Boost", "high_boost")
+            self.mode_combo.setToolTip(
+                "Gaussian smooths with a normalized spatial kernel. The signed residual is "
+                "input minus the smoothed image. High-boost adds k times that residual."
+            )
             self.mode_combo.currentIndexChanged.connect(self._refresh_dsp)
             controls.addWidget(self.mode_combo)
 
@@ -381,25 +370,28 @@ def create_main_window(
             self.gain_slider.valueChanged.connect(self._refresh_dsp)
             controls.addWidget(self.gain_slider, stretch=1)
 
-            self.reset_btn = QPushButton("Reset (Sigma=0)")
+            self.lab_clip = StudioCheckBox("Clip boost")
+            self.lab_clip.setChecked(True)
+            self.lab_clip.toggled.connect(self._refresh_dsp)
+            controls.addWidget(self.lab_clip)
+            self.reset_btn = QPushButton("Reset")
             self.reset_btn.clicked.connect(self._on_dsp_reset)
             controls.addWidget(self.reset_btn)
             layout.addLayout(controls)
 
             self.canvas = pg.GraphicsLayoutWidget()
-            layout.addWidget(self.canvas, stretch=1)
 
             self.orig_img_item, self.orig_vb = self._make_image_cell(
-                self.canvas, 0, 0, "Original Image"
+                self.canvas, 0, 0, "Input image"
             )
             self.proc_img_item, self.proc_vb = self._make_image_cell(
-                self.canvas, 0, 1, "Processed Image"
+                self.canvas, 0, 1, "Result image"
             )
             self.orig_fft_item, original_fft_view = self._make_image_cell(
-                self.canvas, 1, 0, "Original 2D FFT Log-Magnitude (Shared Scale)"
+                self.canvas, 1, 0, "Input FFT log magnitude", frequency=True
             )
             self.proc_fft_item, processed_fft_view = self._make_image_cell(
-                self.canvas, 1, 1, "Processed 2D FFT Log-Magnitude (Shared Scale)"
+                self.canvas, 1, 1, "Result FFT log magnitude", frequency=True
             )
             self._link_science_views(self.orig_vb, self.proc_vb)
             self._science_views[tab] = (
@@ -414,6 +406,12 @@ def create_main_window(
             lut = cmap.getLookupTable(nPts=256)
             self.orig_fft_item.setLookupTable(lut)
             self.proc_fft_item.setLookupTable(lut)
+            self.lab_plots = LabPlots(self.canvas, self._make_image_cell)
+            layout.addWidget(self.lab_plots, stretch=1)
+            self.lab_provenance = QLabel("Local image · source loads on first use.")
+            self.lab_provenance.setWordWrap(True)
+            self.lab_provenance.setProperty("role", "secondary")
+            layout.addWidget(self.lab_provenance)
 
             self.metrics_label = QLabel(
                 "Open this workspace to load the source and compute the filter."
@@ -432,8 +430,13 @@ def create_main_window(
             self.insp_load_btn = QPushButton("Load Image...")
             self.insp_load_btn.clicked.connect(self._on_insp_load_clicked)
             row1.addWidget(self.insp_load_btn)
+            self.insp_local_btn = QPushButton("Return to local image")
+            self.insp_local_btn.clicked.connect(self._release_inspector_snapshot)
+            self.insp_local_btn.hide()
+            row1.addWidget(self.insp_local_btn)
 
-            row1.addWidget(QLabel("Provider:"))
+            self.insp_provider_label = QLabel("Provider:")
+            row1.addWidget(self.insp_provider_label)
             self.provider_combo = QComboBox()
             provider_labels = {
                 "classical_haar": "Classical Haar + Anatomical",
@@ -527,6 +530,14 @@ def create_main_window(
             self.insp_status_label.setWordWrap(True)
             self.insp_status_label.setStyleSheet("font-family: Consolas, monospace; padding: 6px;")
             layout.addWidget(self.insp_status_label)
+            self.insp_source_label = QLabel("")
+            self.insp_source_label.setWordWrap(True)
+            self.insp_source_label.setProperty("role", "secondary")
+            self.insp_source_label.setToolTip(
+                "Soft masks carry coverage in [0,1]. Their source coordinates and provenance "
+                "are retained. The warped output uses a separate coordinate space."
+            )
+            layout.addWidget(self.insp_source_label)
             self.legacy_points = QPlainTextEdit()
             self.legacy_points.setAccessibleName("Legacy reference points in working pixels")
             self.legacy_points.setReadOnly(True)
@@ -564,17 +575,30 @@ def create_main_window(
                     view.autoRange(padding=0.025)
 
         @staticmethod
-        def _make_image_cell(canvas: pg.GraphicsLayoutWidget, row: int, col: int, title: str):
+        def _make_image_cell(
+            canvas: pg.GraphicsLayoutWidget,
+            row: int,
+            col: int,
+            title: str,
+            *,
+            frequency: bool = False,
+        ):
             plot = canvas.addPlot(row=row, col=col, title=title)
             plot.setAspectLocked(True)
             plot.invertY(True)
-            plot.hideAxis("left")
-            plot.hideAxis("bottom")
+            if frequency:
+                plot.setLabel("left", "fy (cycles/px)")
+                plot.setLabel("bottom", "fx (cycles/working px)")
+            else:
+                plot.hideAxis("left")
+                plot.hideAxis("bottom")
             img_item = pg.ImageItem()
             plot.addItem(img_item)
             return img_item, plot.getViewBox()
 
         def _on_dsp_load_clicked(self) -> None:
+            if self._lab_export is not None:
+                return
             path, _ = QFileDialog.getOpenFileName(
                 self,
                 "Select Portrait Image",
@@ -583,65 +607,244 @@ def create_main_window(
             )
             if path:
                 self._dsp_source = (Path(path), self._dsp_source[1] + 1)
-                for plot in (
-                    self.orig_img_item,
-                    self.proc_img_item,
-                    self.orig_fft_item,
-                    self.proc_fft_item,
-                ):
-                    plot.clear()
+                self.lab_source.setCurrentIndex(0)
+                self._use_lab_source()
+
+        def _use_lab_source(self) -> None:
+            if self._closing or self._lab_export is not None:
+                return
+            source = self.lab_source.currentData()
+            self._lab_transfer = None
+            if source == "file":
+                self._lab_mode, self._lab_snapshot = "file", None
                 self._refresh_dsp()
+                return
+            if not self.still.request_scientific_snapshot():
+                self.metrics_label.setText(
+                    "Wait for an accepted Still Studio render, then transfer."
+                )
+                return
+            self._lab_transfer = (self.still.source_revision, source, time.perf_counter_ns())
+            self._dsp_request_id += 1
+            self._dsp_lane.discard_pending()
+            self._clear_lab()
+            self._update_lab_controls()
+            self.metrics_label.setText("Transferring the accepted Still Studio raster…")
+
+        def _lab_snapshot_finished(self, result) -> None:
+            request = self._lab_transfer
+            if request is None or self._closing:
+                return
+            key, mode, submitted = request
+            if key != (result.request.source_id, result.request.revision):
+                return
+            self._lab_transfer = None
+            if result.scientific_snapshot is None:
+                self.metrics_label.setText("Scientific transfer failed. Select the source again.")
+                self.metrics_label.setToolTip(result.error or "")
+                return
+            self._lab_mode, self._lab_snapshot = mode, result.scientific_snapshot
+            self._lab_handoff_started = submitted
+            self._refresh_dsp()
+
+        def _still_science_revision_changed(self) -> None:
+            if self._lab_snapshot is not None and self._lab_export_cancel is not None:
+                self._lab_export_cancel.set()
+            if self._lab_transfer and self._lab_transfer[0] != self.still.source_revision:
+                self._lab_transfer = None
+                self.metrics_label.setText(
+                    "Still Studio changed during transfer. Use source again."
+                )
+            self._update_lab_controls()
+            self._update_inspector_provenance()
+
+        def _clear_lab(self) -> None:
+            self.lab_result = None
+            for item in (
+                self.orig_img_item,
+                self.proc_img_item,
+                self.orig_fft_item,
+                self.proc_fft_item,
+            ):
+                item.clear()
+            self.lab_plots.clear()
+
+        def _update_lab_controls(self) -> None:
+            snapshot = self._lab_snapshot
+            unlocked = self._lab_export is None and not self._closing
+            settings = unlocked and self._lab_mode != "pair"
+            for button in (self.load_btn, self.lab_source, self.lab_use_btn):
+                button.setEnabled(unlocked)
+            for button in (self.mode_combo, self.sigma_slider, self.reset_btn):
+                button.setEnabled(settings)
+            boost = settings and self.mode_combo.currentData() == "high_boost"
+            self.lab_clip.setEnabled(boost)
+            self.gain_slider.setEnabled(boost)
+            stale = snapshot is not None and snapshot.key != self.still.source_revision
+            self.lab_export_btn.setEnabled(
+                unlocked
+                and not stale
+                and self.lab_result is not None
+                and self._lab_transfer is None
+            )
+            self.lab_inspect_btn.setEnabled(unlocked and self.lab_result is not None)
+            if snapshot is None:
+                status = f"Local image · {self._dsp_source[0].name}"
+            else:
+                h, w = snapshot.original.shape[:2]
+                provider = snapshot.geometry.provider_name if snapshot.geometry else "unavailable"
+                status = (
+                    f"Still {self._lab_mode} · source {snapshot.source_id}, "
+                    f"revision {snapshot.revision}"
+                    f" · {w} × {h} working pixels · geometry {provider}"
+                )
+                if stale:
+                    status += " · Earlier revision. Use source to refresh."
+            self.lab_provenance.setText(status)
+            self.lab_provenance.setToolTip(
+                "Spatial filtering changes samples directly. FFT transforms the encoded BT.601 "
+                "analysis channel. Log magnitude uses one shared ln(1+|F|) scale."
+            )
 
         def _on_dsp_reset(self) -> None:
             self.sigma_slider.setValue(0)
             self.mode_combo.setCurrentIndex(0)
 
         def _refresh_dsp(self) -> None:
-            if self._closing:
+            if self._closing or self._lab_export is not None or self._lab_transfer is not None:
                 return
             sigma = self.sigma_slider.value() * 0.25
             gain = self.gain_slider.value() * 0.10
             mode: FilterMode = self.mode_combo.currentData()
             self.sigma_label.setText(f"Sigma: {sigma:.2f}")
             self.gain_label.setText(f"Boost k: {gain:.2f}")
-            self.gain_slider.setEnabled(mode == "high_boost")
-            self.metrics_label.setText(f"Loading or filtering {self._dsp_source[0].name}…")
+            snapshot, source_mode = self._lab_snapshot, self._lab_mode
+            label = snapshot.name if snapshot else self._dsp_source[0].name
+            clipping = self.lab_clip.isChecked()
+            self.metrics_label.setText(f"Loading or filtering {label}…")
+            self._clear_lab()
+            self._update_lab_controls()
+            self._lab_submitted_ns = time.perf_counter_ns()
             self._dsp_request_id += 1
+
+            def compute(owner):
+                if snapshot is not None and source_mode == "pair":
+                    return compare_snapshot(snapshot)
+                if snapshot is not None:
+                    image = (
+                        snapshot.rendered.image if source_mode == "processed" else snapshot.original
+                    )
+                    filtered = evaluate_filter(
+                        image,
+                        compute_fft2(image),
+                        sigma=sigma,
+                        mode=mode,
+                        boost_gain=gain,
+                        clip_boost=clipping,
+                        cutoff_ratio=0.15,
+                    )
+                else:
+                    parameters = {"clip_boost": False} if not clipping else {}
+                    filtered = owner.process(sigma=sigma, mode=mode, boost_gain=gain, **parameters)
+                return filter_diagnostics(filtered, source_mode, label, snapshot)
+
             self._dsp_lane.submit(
                 ScienceRequest(
                     self._dsp_request_id,
-                    self._dsp_source,
-                    lambda owner: owner.process(sigma=sigma, mode=mode, boost_gain=gain),
+                    None if snapshot is not None else self._dsp_source,
+                    compute,
                 )
             )
 
-        def _dsp_completed(
-            self, revision: int, res: VerticalSliceResult | None, error: str
-        ) -> None:
+        def _dsp_completed(self, revision: int, res: LabResult | None, error: str) -> None:
             if revision != self._dsp_request_id:
                 return
             self.metrics_label.setToolTip(error)
-            if res is None:
+            if self._lab_export is not None:
+                target, self._lab_export = self._lab_export, None
+                self._lab_export_cancel = None
                 self.metrics_label.setText(
-                    f"Could not process {self._dsp_source[0].name}. Open an image to try again."
+                    f"Evidence saved to {target.name}" if not error else f"Export failed · {error}"
                 )
+                self._update_lab_controls()
                 return
+            if res is None:
+                label = self._lab_snapshot.name if self._lab_snapshot else self._dsp_source[0].name
+                self.metrics_label.setText(
+                    f"Could not process {label}. Open an image to try again."
+                )
+                self._lab_handoff_started = None
+                return
+            self.lab_result = res
             self.orig_img_item.setImage(res.original, levels=(0.0, 1.0))
             self.proc_img_item.setImage(res.display_processed, levels=(0.0, 1.0))
-            self.orig_fft_item.setImage(res.original_spectrum_log, levels=(0.0, 1.0))
-            self.proc_fft_item.setImage(res.processed_spectrum_log, levels=(0.0, 1.0))
+            for item, magnitude in zip(
+                (self.orig_fft_item, self.proc_fft_item), res.magnitude, strict=True
+            ):
+                item.setImage(magnitude, levels=(0.0, 1.0))
+                item.setRect(frequency_rect(magnitude.shape))
+            self.lab_plots.show_result(res)
             self._science_source_changed(self._dsp_tab, res.original.shape[:2])
 
-            rep = res.energy_report
+            rep = res.energy
+            filtered = res.filtering
+            experiment = (
+                f"Mode: {filtered.mode} | Sigma={filtered.sigma:.2f} | "
+                if filtered
+                else "Still Studio pair | "
+            )
+            boost = ""
+            if filtered and filtered.mode == "high_boost":
+                boost = (
+                    f" | Clipping {'on' if filtered.clip_boost else 'off (preview bounded)'}"
+                    f" · {filtered.clipped_components:,} RGB components clipped"
+                )
             self.metrics_label.setText(
-                f"Mode: {res.mode} | Sigma={res.sigma:.2f} | "
+                f"{experiment}"
                 f"Total Energy Retention: {_fmt_pct(rep.total_energy_retention)} | "
-                f"HF Ratio (rho>{rep.cutoff_ratio:.2f}): "
+                f"HF (ρ>{rep.cutoff_ratio:.2f}, {rep.cutoff_ratio / 2:.3f} cycles/px): "
                 f"{_fmt_pct(rep.original_hf_ratio)} -> {_fmt_pct(rep.processed_hf_ratio)} | "
                 f"HF Retention: {_fmt_pct(rep.hf_energy_retention)} "
                 f"({_fmt_db(rep.hf_attenuation_db)}) | "
-                f"Latency: {res.elapsed_ms:.2f} ms"
+                f"Shared log max {res.shared_log_max:.3g}{boost}"
             )
+            self.lab_request_ms = (time.perf_counter_ns() - self._lab_submitted_ns) / 1e6
+            if self._lab_handoff_started is not None:
+                self.lab_handoff_ms = (time.perf_counter_ns() - self._lab_handoff_started) / 1e6
+                self._lab_handoff_started = None
+            self._update_lab_controls()
+
+        def _lab_export_dialog(self) -> None:
+            result = self.lab_result
+            if result is None or not self.lab_export_btn.isEnabled():
+                return
+            path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export scientific evidence",
+                "dsp-evidence.zip",
+                "Scientific evidence (*.zip)",
+                options=QFileDialog.Option.DontConfirmOverwrite,
+            )
+            if path and result is self.lab_result:
+                self.export_scientific_evidence(Path(path).with_suffix(".zip"))
+
+        def export_scientific_evidence(self, path: Path) -> bool:
+            result = self.lab_result
+            if result is None or not self.lab_export_btn.isEnabled():
+                return False
+            self._lab_export = path
+            cancel = self._lab_export_cancel = Event()
+            self._dsp_request_id += 1
+            self.metrics_label.setText("Writing the accepted scientific result…")
+            self._update_lab_controls()
+            self._dsp_lane.submit(
+                ScienceRequest(
+                    self._dsp_request_id,
+                    None,
+                    lambda _: export_lab(path, result, cancelled=cancel.is_set),
+                )
+            )
+            return True
 
         def _on_insp_load_clicked(self) -> None:
             path, _ = QFileDialog.getOpenFileName(
@@ -651,12 +854,56 @@ def create_main_window(
                 "Images (*.png *.jpg *.jpeg *.bmp)",
             )
             if path:
+                self._set_inspector_snapshot(None)
                 self._inspect_source = (Path(path), self._inspect_source[1] + 1)
                 self._last_inspection = None
                 self.legacy_points.clear()
                 self.insp_orig_item.clear()
                 self.insp_out_item.clear()
                 self.run_inspection_async()
+
+        def _inspect_lab_source(self) -> None:
+            if self.lab_result is None or self._closing:
+                return
+            self._set_inspector_snapshot(self._lab_snapshot)
+            if self._inspect_snapshot is None:
+                path = self._dsp_source[0]
+                self._inspect_source = (path, self._inspect_source[1] + 1)
+            self.insp_orig_item.clear()
+            self.insp_out_item.clear()
+            self.run_inspection_async()
+            self.tabs.setCurrentWidget(self._inspector_tab)
+
+        def _set_inspector_snapshot(self, snapshot: StillSnapshot | None) -> None:
+            self._inspect_snapshot = snapshot
+            self.insp_local_btn.setVisible(snapshot is not None)
+            self.insp_provider_label.setVisible(snapshot is None)
+            self.provider_combo.setVisible(snapshot is None)
+            for control in (
+                self.provider_combo,
+                self.manual_box_edit,
+                self.apply_box_btn,
+                self.clear_box_btn,
+            ):
+                control.setEnabled(snapshot is None)
+            self._update_inspector_provenance()
+
+        def _release_inspector_snapshot(self) -> None:
+            self._set_inspector_snapshot(None)
+            self.insp_orig_item.clear()
+            self.insp_out_item.clear()
+            self.run_inspection_async()
+
+        def _update_inspector_provenance(self) -> None:
+            snapshot = self._inspect_snapshot
+            if snapshot is None:
+                self.insp_source_label.clear()
+                return
+            state = " · Earlier revision" if snapshot.key != self.still.source_revision else ""
+            self.insp_source_label.setText(
+                f"Still source {snapshot.source_id}, revision {snapshot.revision}{state} · "
+                "Source (x,y) working pixels, top-left origin. Masks are source-space only."
+            )
 
         def _on_clear_manual_box(self) -> None:
             self.manual_box_edit.clear()
@@ -676,8 +923,9 @@ def create_main_window(
                 return
             self._inspect_request_id += 1
             self._inspector_lane.discard_pending()
+            snapshot = self._inspect_snapshot
             try:
-                manual_box = self._parse_manual_box()
+                manual_box = self._parse_manual_box() if snapshot is None else None
             except ValueError as exc:
                 self.insp_status_label.setText(f"Invalid manual box: {exc}")
                 return
@@ -690,11 +938,40 @@ def create_main_window(
             show_landmarks = self.landmarks_cb.isChecked()
             show_contours = self.contours_cb.isChecked()
             self.opacity_label.setText(f"Opacity: {self.opacity_slider.value()}%")
-            self.insp_status_label.setText(f"Loading or analyzing {self._inspect_source[0].name}…")
+            name = snapshot.name if snapshot else self._inspect_source[0].name
+            self.insp_status_label.setText(f"Loading or analyzing {name}…")
             self._last_inspection = None
             self.insp_out_item.clear()
 
             def inspect(owner):
+                if snapshot is not None:
+                    geometry = snapshot.geometry
+                    masks = snapshot.masks
+                    overlay = render_inspection_overlay(
+                        snapshot.original,
+                        geometry,
+                        masks,
+                        mask_selection=mask_sel,
+                        mask_opacity=opacity,
+                        show_bbox=show_bbox,
+                        show_landmarks=show_landmarks,
+                        show_contours=show_contours,
+                    )
+                    return overlay_revision, InspectionResult(
+                        snapshot.original,
+                        overlay,
+                        geometry,
+                        masks,
+                        geometry.provider_name if geometry else snapshot.requested_provider,
+                        0.0,
+                        0.0,
+                        0.0,
+                        geometry is None,
+                        "Accepted Still Studio source analysis reused."
+                        if masks is not None
+                        else "No source masks were stored for this render.",
+                        geometry_reference(geometry) if geometry else None,
+                    )
                 return overlay_revision, owner.inspect(
                     provider=provider,
                     manual_box=manual_box,
@@ -706,7 +983,9 @@ def create_main_window(
                 )
 
             self._inspector_lane.submit(
-                ScienceRequest(self._inspect_request_id, self._inspect_source, inspect)
+                ScienceRequest(
+                    self._inspect_request_id, None if snapshot else self._inspect_source, inspect
+                )
             )
 
         def _on_inspection_completed(self, revision: int, outcome, error: str) -> None:
@@ -763,11 +1042,16 @@ def create_main_window(
             self._science_source_changed(self._inspector_tab, res.original.shape[:2])
             warning = f"{res.provider_warning}\n" if res.provider_warning else ""
             if res.missing_face or res.geometry is None:
-                self.insp_status_label.setText(
-                    f"{warning}MISSING FACE | Provider: {res.provider_name} | "
-                    f"Detect: {res.detection_ms:.2f} ms | "
-                    "Enter manual box x,y,w,h to inspect."
-                )
+                if self._inspect_snapshot is not None:
+                    self.insp_status_label.setText(
+                        f"{warning}Source geometry unavailable for this snapshot."
+                    )
+                else:
+                    self.insp_status_label.setText(
+                        f"{warning}MISSING FACE | Provider: {res.provider_name} | "
+                        f"Detect: {res.detection_ms:.2f} ms | "
+                        "Enter manual box x,y,w,h to inspect."
+                    )
                 return
 
             geom = res.geometry
@@ -787,6 +1071,8 @@ def create_main_window(
 
         def closeEvent(self, event) -> None:  # noqa: N802
             self._closing = True
+            if self._lab_export_cancel is not None:
+                self._lab_export_cancel.set()
             live_stopped = self.live.shutdown()
             still_stopped = self.still.shutdown()
             dsp_stopped = self._dsp_lane.shutdown()
