@@ -99,6 +99,10 @@ class LiveResult:
     tracking_ms: float
     render_ms: float
     analysis_ms: float | None
+    original_rgb: np.ndarray
+    source_shape: tuple[int, int]
+    revision: int
+    face_revision: int
 
     @property
     def frame_age_ms(self) -> float:
@@ -127,6 +131,10 @@ class LiveStats:
     capture_pending: bool
     analysis_pending: bool
     error: str | None
+    revision: int
+    face_revision: int
+    capture_ended: bool
+    workers_retired: bool
 
 
 class LiveRenderer:
@@ -181,6 +189,7 @@ class _Run:
     error: str | None = None
     properties: SourceProperties | None = None
     epoch: int = 0
+    face_revision: int = 0
     shapes: tuple[tuple[int, int], tuple[int, int]] | None = None
     capture: LiveFrame | None = None
     analysis_request: tuple[int, LiveFrame, bool] | None = None
@@ -251,8 +260,14 @@ class LiveSession:
                     ("live-capture", self._capture),
                 )
             )
-            for worker in run.workers:
-                worker.start()
+            started = []
+            try:
+                for worker in run.workers:
+                    worker.start()
+                    started.append(worker)
+            except RuntimeError as exc:
+                run.workers = tuple(started)
+                self._failure(run, LiveState.WORKER_FAILURE, exc)
             return run.generation
 
     def stop(self, timeout: float = 2.0) -> bool:
@@ -330,7 +345,16 @@ class LiveSession:
                 run.capture is not None,
                 run.analysis_request is not None,
                 run.error,
+                run.epoch,
+                run.face_revision,
+                run.eof,
+                all(not worker.is_alive() for worker in run.workers),
             )
+
+    def poll(self, *, after: int = 0) -> tuple[LiveStats, LiveResult | None]:
+        """Read counters, identity and at most one newest pair under the same lock."""
+        with self._changed:
+            return self.stats(), self.wait_result(after=after, timeout=0)
 
     def wait_result(self, *, after: int = 0, timeout: float | None = None) -> LiveResult | None:
         """Read the latest result with a newer sequence. Stop invalidates held slots."""
@@ -347,7 +371,13 @@ class LiveSession:
             result = run.latest
             if self._run is not run or result is None or result.sequence <= after:
                 return None
-            return replace(result, rgb=result.rgb.view(), support=result.support.view())
+            original = result.original_rgb.view()
+            return replace(
+                result,
+                rgb=original if result.rgb is result.original_rgb else result.rgb.view(),
+                original_rgb=original,
+                support=result.support.view(),
+            )
 
     def _capture(self, run: _Run) -> None:
         source = None
@@ -433,6 +463,7 @@ class LiveSession:
                     else:
                         if _selected_face_changed(run.analysis, result):
                             run.latest = None
+                            run.face_revision += 1
                             run.state = LiveState.PENDING if result.geometry else LiveState.NO_FACE
                         run.analysis = result
                     self._changed.notify_all()
@@ -537,6 +568,10 @@ class LiveSession:
                         (tracked - start) / 1e6,
                         (end - tracked) / 1e6,
                         key.total_ms if key else None,
+                        frame.rgb,
+                        frame.source_shape,
+                        epoch,
+                        run.face_revision,
                     )
                     run.state = state
                     run.published += 1

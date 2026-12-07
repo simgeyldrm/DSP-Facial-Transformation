@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 from time import perf_counter_ns
 
+import numpy as np
 from PySide6.QtCore import QSignalBlocker, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QComboBox,
@@ -27,7 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from dsp_facial_studio.effects.composition import EffectRecipe
+from dsp_facial_studio.effects.composition import EffectRecipe, TintPresetRef
+from dsp_facial_studio.effects.glasses import GlassesSettings
 from dsp_facial_studio.still_session import StillImageSession
 from dsp_facial_studio.studio_controls import (
     PROVIDER_LABELS,
@@ -66,6 +68,7 @@ class StillStudio(QWidget):
         super().__init__()
         self._sample = sample
         self._path: Path | None = None
+        self._source_rgb: np.ndarray | None = None
         self._source_id = self._revision = 0
         self._recipe = EffectRecipe()
         self._geometry = GeometryChoice()
@@ -227,6 +230,14 @@ class StillStudio(QWidget):
         return self._recipe
 
     @property
+    def source_revision(self) -> tuple[int, int]:
+        return self._source_id, self._revision
+
+    @property
+    def has_edits(self) -> bool:
+        return self._recipe != EffectRecipe() or self._geometry != GeometryChoice()
+
+    @property
     def export_ready(self) -> bool:
         return bool(
             self.latest
@@ -324,18 +335,44 @@ class StillStudio(QWidget):
     def load_path(self, path: Path) -> None:
         if self._saving or self._closing:
             return
+        self._load_source(Path(path))
+
+    def load_snapshot(
+        self, rgb: np.ndarray, lipstick: TintPresetRef | None, glasses: GlassesSettings | None
+    ) -> bool:
+        if self._saving or self._closing:
+            return False
+        if rgb.flags.writeable:
+            rgb = rgb.copy(order="C")
+            rgb.setflags(write=False)
+        self._load_source(None, rgb=rgb, lipstick=lipstick, glasses=glasses)
+        return True
+
+    def _load_source(
+        self,
+        path: Path | None,
+        *,
+        rgb: np.ndarray | None = None,
+        lipstick: TintPresetRef | None = None,
+        glasses: GlassesSettings | None = None,
+    ) -> None:
         self._source_id += 1
-        self._path = Path(path)
+        self._path, self._source_rgb = path, rgb
         self.latest = None
         self.controls.reset()
+        if lipstick is not None:
+            self.controls.lipstick.apply_value(lipstick)
+        if glasses is not None:
+            self.controls.glasses.apply_value(glasses)
         self.geometry.reset()
         self.provenance_reset()
-        self._recipe, self._geometry = EffectRecipe(), GeometryChoice()
+        self._recipe, self._geometry = self.controls.recipe(), GeometryChoice()
         self.compare.clear()
         self.size_label.clear()
-        self.source_label.setText(self._path.name)
-        self.source_label.setToolTip(str(self._path))
-        self._status("Loading", self._path.name)
+        name = path.name if path is not None else "Camera snapshot"
+        self.source_label.setText(name)
+        self.source_label.setToolTip(str(path) if path is not None else name)
+        self._status("Loading", name)
         self._queue()
 
     def provenance_reset(self) -> None:
@@ -379,7 +416,6 @@ class StillStudio(QWidget):
         self._queue(inspect=True)
 
     def _queue(self, *, inspect: bool = False) -> None:
-        assert self._path is not None
         self._revision += 1
         self.metrics_result = self.metrics_request_ms = None
         self._measuring = False
@@ -393,6 +429,7 @@ class StillStudio(QWidget):
                 self._geometry,
                 perf_counter_ns(),
                 inspect=inspect,
+                source_rgb=self._source_rgb,
             )
         )
         self._update_controls()
@@ -437,7 +474,9 @@ class StillStudio(QWidget):
             if result.stage == "Loading":
                 self._status(
                     "Loading failed",
-                    f"Could not open {result.request.path.name}. Choose a readable image.",
+                    f"Could not open {result.request.path.name}. Choose a readable image."
+                    if result.request.path is not None
+                    else "Could not load the camera snapshot. Capture another frame.",
                     error=True,
                 )
                 self.detail_label.setToolTip(result.error)
@@ -448,15 +487,17 @@ class StillStudio(QWidget):
             return
 
         assert result.original and result.processed and result.native_hw
+        self._source_rgb = None
         self.latest = result
         self.compare.set_frames(result.original, result.processed)
         self.compare.set_geometry(result.box, result.landmarks)
         h, w = result.original.hw
         native_h, native_w = result.native_hw
         detail = f"Source {native_w} × {native_h}   ·   Working {w} × {h}"
-        self.source_label.setText(result.request.path.name)
+        self.source_label.setText(result.request.source_name)
         self.size_label.setText(detail)
-        self.source_label.setToolTip(f"{result.request.path}\n{detail}")
+        label = result.request.path or result.request.source_name
+        self.source_label.setToolTip(f"{label}\n{detail}")
         provider = PROVIDER_LABELS.get(
             result.request.geometry.provider, result.request.geometry.provider
         )
@@ -519,9 +560,13 @@ class StillStudio(QWidget):
         self._update_controls()
         self.accepted.emit(result)
 
+    def _suggested_export(self, suffix: str) -> Path:
+        source = self._path or (self._sample.parent / "camera-snapshot")
+        return source.with_name(f"{source.stem}{suffix}")
+
     @Slot()
     def export_dialog(self) -> None:
-        if not self.export_ready or self._measuring or self.latest is None or self._path is None:
+        if not self.export_ready or self._measuring or self.latest is None:
             return
         current = self.latest
         assert current.original and current.native_hw
@@ -538,7 +583,7 @@ class StillStudio(QWidget):
         target, selected_format = QFileDialog.getSaveFileName(
             self,
             f"Export current edit · {w} × {h}",
-            str(self._path.with_name(f"{self._path.stem}-edited.png")),
+            str(self._suggested_export("-edited.png")),
             f"{PNG_FILTER};;{JPEG_FILTER}",
             PNG_FILTER,
             QFileDialog.Option.DontConfirmOverwrite,
@@ -553,7 +598,7 @@ class StillStudio(QWidget):
             self.export_current(path, allow_working_resolution=reduced)
 
     def export_current(self, path: Path, *, allow_working_resolution: bool = False) -> bool:
-        if not self.export_ready or self._measuring or self.latest is None or self._path is None:
+        if not self.export_ready or self._measuring or self.latest is None:
             return False
         self._saving = True
         self._status("Exporting")
@@ -587,13 +632,13 @@ class StillStudio(QWidget):
 
     @Slot()
     def export_metrics_dialog(self) -> None:
-        if not self.metrics_ready or self._path is None:
+        if not self.metrics_ready:
             return
         current = self.metrics_result
         target, _ = QFileDialog.getSaveFileName(
             self,
             "Save scientific metrics",
-            str(self._path.with_name(f"{self._path.stem}-metrics.json")),
+            str(self._suggested_export("-metrics.json")),
             "JSON report (*.json)",
             options=QFileDialog.Option.DontConfirmOverwrite,
         )
