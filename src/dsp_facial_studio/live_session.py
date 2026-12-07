@@ -11,7 +11,15 @@ from time import monotonic, perf_counter_ns
 
 import numpy as np
 
-from dsp_facial_studio.camera import FrameSource, LiveFrame, SourceProperties, preview_rgb
+from dsp_facial_studio.camera import (
+    CapturedRGB,
+    FrameSource,
+    LiveFrame,
+    PushFrameSource,
+    SourceProperties,
+    preview_rgb,
+    resize_rgb8,
+)
 from dsp_facial_studio.effects.catalog import get_preset
 from dsp_facial_studio.effects.contracts import LipstickParams
 from dsp_facial_studio.effects.glasses import EyeAnchors, GlassesSettings, render_glasses
@@ -217,7 +225,7 @@ class LiveSession:
 
     def __init__(
         self,
-        source_factory: Callable[[], FrameSource],
+        source_factory: Callable[[], FrameSource | PushFrameSource],
         *,
         preview_longest_side: int = 480,
         recipe: LiveRecipe = LiveRecipe(),
@@ -379,52 +387,73 @@ class LiveSession:
                 support=result.support.view(),
             )
 
+    def _opened(self, run: _Run, properties: SourceProperties) -> None:
+        with self._changed:
+            if not run.cancel.is_set():
+                run.properties = properties
+                run.state = LiveState.PENDING if self._recipe.active else LiveState.BYPASS
+                self._changed.notify_all()
+
+    def _publish_frame(
+        self, run: _Run, rgb: np.ndarray, captured_ns: int, source_shape: tuple[int, int]
+    ) -> None:
+        with self._changed:
+            if run.cancel.is_set():
+                return
+            shapes = (source_shape, rgb.shape[:2])
+            if run.shapes != shapes:
+                self._invalidate(run)
+                run.shapes = shapes
+            self._sequence += 1
+            run.captured += 1
+            run.overwrites += int(run.capture is not None)
+            run.capture = LiveFrame(run.generation, self._sequence, captured_ns, source_shape, rgb)
+            self._changed.notify_all()
+
     def _capture(self, run: _Run) -> None:
-        source = None
         try:
             if run.cancel.is_set():
                 return
             source = self._source_factory()
+            if isinstance(source, PushFrameSource):
+
+                def publish(frame: CapturedRGB) -> None:
+                    if not run.cancel.is_set():
+                        rgb = resize_rgb8(frame.rgb, self._limit)
+                        self._publish_frame(run, rgb, frame.captured_ns, frame.source_shape)
+
+                source.stream(
+                    run.cancel,
+                    lambda props: self._opened(run, props),
+                    publish,
+                    lambda error: self._failure(run, LiveState.CAMERA_FAILURE, error),
+                )
+            else:
+                self._pull_frames(run, source)
+        except Exception as exc:
+            self._failure(run, LiveState.CAMERA_FAILURE, exc)
+        finally:
+            with self._changed:
+                run.eof = True
+                self._changed.notify_all()
+
+    def _pull_frames(self, run: _Run, source: FrameSource) -> None:
+        try:
             if run.cancel.is_set():
                 return
-            properties = source.open()
-            with self._changed:
-                if run.cancel.is_set():
-                    return
-                run.properties = properties
-                run.state = LiveState.PENDING if self._recipe.active else LiveState.BYPASS
-                self._changed.notify_all()
+            self._opened(run, source.open())
             while not run.cancel.is_set():
                 bgr = source.read(run.cancel)
                 captured_ns = perf_counter_ns()
                 if bgr is None:
                     break
                 rgb = preview_rgb(bgr, self._limit)
-                with self._changed:
-                    if run.cancel.is_set():
-                        break
-                    shapes = (bgr.shape[:2], rgb.shape[:2])
-                    if run.shapes != shapes:
-                        self._invalidate(run)
-                        run.shapes = shapes
-                    self._sequence += 1
-                    run.captured += 1
-                    run.overwrites += int(run.capture is not None)
-                    run.capture = LiveFrame(
-                        run.generation, self._sequence, captured_ns, shapes[0], rgb
-                    )
-                    self._changed.notify_all()
+                self._publish_frame(run, rgb, captured_ns, bgr.shape[:2])
         except Exception as exc:
+            # Notify the GUI before closing a backend that may block.
             self._failure(run, LiveState.CAMERA_FAILURE, exc)
         finally:
-            try:
-                if source is not None:
-                    source.close()
-            except Exception as exc:
-                self._failure(run, LiveState.CAMERA_FAILURE, exc)
-            with self._changed:
-                run.eof = True
-                self._changed.notify_all()
+            source.close()
 
     def _analyze(self, run: _Run) -> None:
         analyzer = None

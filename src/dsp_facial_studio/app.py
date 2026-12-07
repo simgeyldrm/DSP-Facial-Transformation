@@ -37,7 +37,7 @@ from dsp_facial_studio.vision.inspector import (
 from dsp_facial_studio.vision.legacy_landmarks import geometry_reference
 
 if TYPE_CHECKING:
-    from dsp_facial_studio.camera import CameraSettings, FrameSource
+    from dsp_facial_studio.camera import CameraSettings, FrameSource, PushFrameSource
     from dsp_facial_studio.camera_devices import CameraDeviceCatalogue
     from dsp_facial_studio.live_session import LiveSession
     from dsp_facial_studio.still_session import StillImageSession
@@ -129,6 +129,7 @@ def create_main_window(
     live_source_factory: Callable[[CameraSettings], FrameSource] | None = None,
     live_session_factory: Callable[..., LiveSession] | None = None,
     live_device_catalogue: CameraDeviceCatalogue | None = None,
+    live_named_source_factory: Callable[[bytes, CameraSettings], PushFrameSource] | None = None,
 ):
     """Build the shared desktop window while retaining the existing scientific workspaces."""
     import pyqtgraph as pg
@@ -227,6 +228,7 @@ def create_main_window(
                 live_source_factory,
                 live_session_factory or LiveSession,
                 device_catalogue=live_device_catalogue,
+                named_source_factory=live_named_source_factory,
             )
             self.live.snapshot_requested.connect(self._capture_live_snapshot)
             self.live.shutdown_finished.connect(self.close)

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 import cv2
 import numpy as np
@@ -57,6 +58,27 @@ class FrameSource(Protocol):
 
     def close(self) -> None:
         """Release source resources, including after a failed open."""
+
+
+@dataclass(frozen=True, eq=False)
+class CapturedRGB:
+    """Owned RGB8 raster with a monotonic arrival stamp and raw acquisition size."""
+
+    rgb: np.ndarray
+    captured_ns: int
+    source_shape: tuple[int, int]
+
+
+@runtime_checkable
+class PushFrameSource(Protocol):
+    def stream(
+        self,
+        cancelled: Event,
+        opened: Callable[[SourceProperties], None],
+        publish: Callable[[CapturedRGB], None],
+        failed: Callable[[Exception], None],
+    ) -> None:
+        """Report activation and owned frames. Return only after source retirement."""
 
 
 class OpenCVCameraSource:
@@ -127,9 +149,14 @@ def preview_rgb(bgr: np.ndarray, longest_side: int) -> np.ndarray:
         or not bgr.size
     ):
         raise CameraError("Expected a nonempty uint8 BGR camera frame.")
-    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).astype(np.float32)
-    rgb /= np.float32(255)
-    output = fit_image_dimensions(rgb, longest_side)
+    return resize_rgb8(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), longest_side)
+
+
+def resize_rgb8(rgb: np.ndarray, longest_side: int) -> np.ndarray:
+    """Normalize an RGB8 raster and fit it to an owned read-only working raster."""
+    scaled = rgb.astype(np.float32)
+    scaled /= np.float32(255)
+    output = fit_image_dimensions(scaled, longest_side)
     output.setflags(write=False)
     return output
 

@@ -19,7 +19,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from dsp_facial_studio.camera import CameraSettings, FrameSource, OpenCVCameraSource
+from dsp_facial_studio.camera import (
+    CameraSettings,
+    FrameSource,
+    OpenCVCameraSource,
+    PushFrameSource,
+)
 from dsp_facial_studio.camera_devices import CameraDeviceCatalogue, CameraSelector
 from dsp_facial_studio.effects.composition import TintPresetRef
 from dsp_facial_studio.effects.glasses import GlassesSettings
@@ -53,6 +58,8 @@ class CapturedStill:
     lipstick: TintPresetRef | None
     glasses: GlassesSettings | None
     sequence: int
+    source_identity: int | bytes
+    revision: int
 
 
 class LiveWorkspace(QWidget):
@@ -66,16 +73,22 @@ class LiveWorkspace(QWidget):
         session_factory: Callable[..., LiveSession] = LiveSession,
         *,
         device_catalogue: CameraDeviceCatalogue | None = None,
+        named_source_factory: Callable[[bytes, CameraSettings], PushFrameSource] | None = None,
     ) -> None:
         super().__init__()
         self._source_factory = source_factory or self._camera_source
+        self._named_source_factory = named_source_factory
+        if source_factory is None and named_source_factory is None:
+            self._named_source_factory = self._qt_source
         self._session_factory = session_factory
-        self._synthetic = source_factory is not None
+        self._synthetic = source_factory is not None or named_source_factory is not None
         self._session: LiveSession | None = None
         self._generation = self._backend_generation = self._last_sequence = 0
         self._active = self._closing = self._restart = self._awaiting_close = False
         self._configuration = LiveRecipe()
         self._requested: CameraSettings | None = None
+        self._source_identity: int | bytes = 0
+        self._source_title = ""
         self._started_ns = self._next_details_ns = 0
         self._error = ""
         self.state = CameraLifecycle.INACTIVE
@@ -88,7 +101,9 @@ class LiveWorkspace(QWidget):
 
         if device_catalogue is None and not self._synthetic:
             device_catalogue = CameraDeviceCatalogue()
-        self.camera_selector = CameraSelector(device_catalogue)
+        self.camera_selector = CameraSelector(
+            device_catalogue, named_capture=self._named_source_factory is not None
+        )
         self.device = self.camera_selector.manual_index
         self.resolution = combo((("480 pixels", 480), ("640 pixels", 640)))
         self.start_button = QPushButton("Start camera")
@@ -100,6 +115,8 @@ class LiveWorkspace(QWidget):
         self.status.setObjectName("studioStatus")
         self.frame_status = note("")
         self.dimensions = note("")
+        self.frame_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.dimensions.setTextFormat(Qt.TextFormat.PlainText)
         self.diagnostics = note("")
         self.lipstick = PresetCard("Lipstick", "lipstick")
         self.glasses = PresetCard("Glasses", "glasses")
@@ -113,12 +130,19 @@ class LiveWorkspace(QWidget):
         self.glasses.changed.connect(self._change_recipe)
         self._build_layout()
         self.camera_selector.changed.connect(self._source_settings_changed)
+        self.camera_selector.availability_changed.connect(self._refresh_controls)
         self.device.valueChanged.connect(self._source_settings_changed)
         self._refresh_controls()
 
     @staticmethod
     def _camera_source(settings: CameraSettings) -> FrameSource:
         return OpenCVCameraSource(settings, authorize_hardware=True)
+
+    @staticmethod
+    def _qt_source(identity: bytes, settings: CameraSettings) -> PushFrameSource:
+        from dsp_facial_studio.qt_camera import QtCameraSource
+
+        return QtCameraSource(identity, settings, authorize_hardware=True)
 
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)
@@ -173,6 +197,8 @@ class LiveWorkspace(QWidget):
 
     def _source_settings_changed(self) -> None:
         self._restart = False
+        if self._session is not None:
+            self._begin_stop()
         self._refresh_controls()
 
     def _change_recipe(self) -> None:
@@ -199,13 +225,28 @@ class LiveWorkspace(QWidget):
             not self._active
             or self._closing
             or self._session is not None
-            or not self.camera_selector.manual
+            or not self.camera_selector.can_start
         ):
             return False
         camera = CameraSettings(device=self.device.value())
+        identity = self.camera_selector.identity
+        named_factory = self._named_source_factory
+        self._source_identity = camera.device if identity is None else identity
+        self._source_title = (
+            f"OpenCV index {camera.device}"
+            if identity is None
+            else f"Qt Multimedia · {self.camera_selector.names.currentText()}"
+        )
+
+        def make_source():
+            if identity is not None:
+                assert named_factory is not None
+                return named_factory(identity, camera)
+            return self._source_factory(camera)
+
         try:
             session = self._session_factory(
-                lambda: self._source_factory(camera),
+                make_source,
                 preview_longest_side=int(self.resolution.currentData()),
                 recipe=self._configuration,
             )
@@ -293,7 +334,11 @@ class LiveWorkspace(QWidget):
             return
         if stats.error or stats.capture_ended:
             self._error = stats.error or "The source ended unexpectedly."
-            if stats.state is LiveState.CAMERA_FAILURE and stats.source_properties is None:
+            if (
+                stats.state is LiveState.CAMERA_FAILURE
+                and stats.source_properties is None
+                and isinstance(self._source_identity, int)
+            ):
                 self._error += (
                     " Check the manual OpenCV index, Windows camera permissions and other apps."
                 )
@@ -368,7 +413,12 @@ class LiveWorkspace(QWidget):
         rgb = self.latest.original_rgb.copy(order="C")
         rgb.setflags(write=False)
         return CapturedStill(
-            rgb.view(), self.lipstick.value(), self.glasses.value(), self.latest.sequence
+            rgb.view(),
+            self.lipstick.value(),
+            self.glasses.value(),
+            self.latest.sequence,
+            self._source_identity,
+            self.latest.revision,
         )
 
     def _refresh_controls(self) -> None:
@@ -378,7 +428,7 @@ class LiveWorkspace(QWidget):
         usable = self._active and not self._closing
         self.camera_selector.set_selectable(usable and vacant)
         self.resolution.setEnabled(usable and vacant)
-        self.start_button.setEnabled(usable and vacant and self.camera_selector.manual)
+        self.start_button.setEnabled(usable and vacant and self.camera_selector.can_start)
         self.stop_button.setEnabled(
             usable and not vacant and self.state is not CameraLifecycle.STOPPING
         )
@@ -402,8 +452,15 @@ class LiveWorkspace(QWidget):
 
         acquired = wh(stats.source_shape if stats else None)
         fitted = wh(stats.preview_shape if stats else None)
+        properties = stats.source_properties if stats else None
+        actual_backend = (
+            f" ({properties.backend})"
+            if properties and properties.backend and isinstance(self._source_identity, int)
+            else ""
+        )
         self.dimensions.setText(
-            f"Requested {settings.width} × {settings.height} at {settings.fps:g} fps"
+            f"{self._source_title}{actual_backend} · Requested "
+            f"{settings.width} × {settings.height} at {settings.fps:g} fps"
             f"   ·   Acquired {acquired}   ·   Working {fitted}"
         )
 
@@ -421,12 +478,14 @@ class LiveWorkspace(QWidget):
             f"   ·   Overwritten {s.frame_overwrites}   ·   Fallback {s.fallback_frames}"
         )
         latency = f"{self.latest.frame_age_ms:.1f} ms" if self.latest else "—"
+        ingress = "Read return" if isinstance(self._source_identity, int) else "Qt ingress"
         self.diagnostics.setToolTip(
             f"Since Start ({elapsed:.1f} s). GUI acceptance is not physical display FPS.\n"
             f"Most recent accepted sequence {self._last_sequence}.\n"
             f"Rendered {s.frames_processed / elapsed:.1f}/s · "
             f"Analyzed {s.analysis_completed / elapsed:.1f}/s.\n"
-            f"Read return to publication {latency} · Refresh starts {s.analysis_started} · "
+            f"{ingress} to publication "
+            f"{latency} · Refresh starts {s.analysis_started} · "
             f"Validated reuse {s.accepted_reuse}.\n"
             f"Stale renders {s.stale_renders} · Stale analyses {s.stale_analyses} · "
             f"GUI invalidations {self.invalidated_pairs} · GUI rejections {self.rejected_pairs}."
