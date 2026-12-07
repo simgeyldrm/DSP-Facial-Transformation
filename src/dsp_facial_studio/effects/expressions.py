@@ -11,6 +11,7 @@ import numpy as np
 from dsp_facial_studio.core.image_io import validate_image
 from dsp_facial_studio.vision.contracts import FaceGeometry
 
+from .age import SkinEffect
 from .contracts import _unit_value
 from .warp import (
     MAX_TRANSLATION,
@@ -45,6 +46,19 @@ class GeometryParams:
     def __post_init__(self) -> None:
         object.__setattr__(self, "effect", GeometricEffect(self.effect))
         object.__setattr__(self, "intensity", _unit_value(self.intensity, "intensity"))
+
+
+@dataclass(frozen=True)
+class AgeGeometryParams:
+    effect: SkinEffect
+    intensity: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "effect", SkinEffect(self.effect))
+        object.__setattr__(self, "intensity", _unit_value(self.intensity, "intensity"))
+
+
+GeometryCommand = GeometryParams | AgeGeometryParams
 
 
 @dataclass(frozen=True)
@@ -190,6 +204,42 @@ class _FaceCommands:
                     radius = min(radius, 0.19 * self.scale)
         self.add(name, center, radius, amount, along=inward * 0.047)
 
+    def age_jaw(self, side: str, amount: float, inward: int, *, rejuvenate: bool) -> None:
+        """Roll-align the legacy jaw cue and keep lips outside its direct support."""
+        x, y, w, h = self.geometry.bbox
+        center = np.array((x + 0.5 * w, y + 0.5 * h))
+        lateral = 0.38 if rejuvenate else 0.30
+        vertical = 0.30 if rejuvenate else 0.35
+        center += -inward * lateral * w * self.horizontal + vertical * h * self.vertical
+        radius = (0.30 if rejuvenate else 0.25) * w
+        lips = self.contour("outer_lips")
+        mouth = self.point("mouth_center")
+        name = f"age_{side}_{'slim' if rejuvenate else 'jaw'}"
+        if len(lips) < 4 or mouth is None:
+            self.skipped.append(name)
+            return
+        transported = _transport(
+            np.vstack((center, mouth, lips)), self.commands, self.geometry.image_shape
+        )
+        distance = float(np.linalg.norm(transported[1:] - transported[0], axis=1).min())
+        radius = min(radius, 0.90 * distance)
+        along = inward * 0.020 * w / self.scale if self.scale and rejuvenate else 0.0
+        down = 0.040 * h / self.scale if self.scale and not rejuvenate else 0.0
+        self.add(name, center, radius, amount, along=along, down=down)
+
+    def age_eye(self, side: str, amount: float) -> None:
+        key = f"{side}_eye"
+        name = f"age_{key}"
+        if (
+            self.geometry.landmark_sources.get(f"{key}_center") == "unavailable"
+            or len(self.contour(key)) < 4
+        ):
+            self.skipped.append(name)
+            return
+        width = self.geometry.bbox[2]
+        radius = min(0.156 * width, 0.85 * self.span(key, 0.38))
+        self.add(name, self.point(f"{key}_center"), radius, amount, radial=0.10)
+
     def surprise_mouth(self, amount: float) -> None:
         inner = self.contour("inner_lips")
         if self.geometry.is_estimated or len(inner) < 4:
@@ -215,18 +265,18 @@ class _FaceCommands:
         )
 
 
-def _active_effects(effects: tuple[GeometryParams, ...]) -> list[GeometryParams]:
+def _active_effects(effects: tuple[GeometryCommand, ...]) -> list[GeometryCommand]:
     requested = []
     for params in effects:
-        if not isinstance(params, GeometryParams):
-            raise TypeError("Expected GeometryParams.")
+        if not isinstance(params, (GeometryParams, AgeGeometryParams)):
+            raise TypeError("Expected face or age geometry parameters.")
         if params.intensity and params.effect != GeometricEffect.NEUTRAL:
             requested.append(params)
     return requested
 
 
 def compile_facial_warps(
-    geometry: FaceGeometry, effects: tuple[GeometryParams, ...]
+    geometry: FaceGeometry, effects: tuple[GeometryCommand, ...]
 ) -> FacialWarpRecipe:
     """Compile source anchors in edit order, transporting each before use."""
     if not isinstance(geometry, FaceGeometry):
@@ -241,6 +291,14 @@ def compile_facial_warps(
     face = _FaceCommands(geometry)
     for params in requested:
         effect, strength = params.effect, params.intensity
+        if isinstance(params, AgeGeometryParams):
+            rejuvenate = params.effect == SkinEffect.REJUVENATION
+            if rejuvenate:
+                for side in ("left", "right"):
+                    face.age_eye(side, strength)
+            for side, inward in (("left", 1), ("right", -1)):
+                face.age_jaw(side, strength, inward, rejuvenate=rejuvenate)
+            continue
         if effect == GeometricEffect.SMILE:
             face.mouth_corners(strength, 0.036, -0.048)
         elif effect == GeometricEffect.SAD:
@@ -283,7 +341,7 @@ def prepare_facial_map(recipe: FacialWarpRecipe) -> PreparedInverseMap:
 
 
 def render_geometry(
-    image: np.ndarray, geometry: FaceGeometry | None, effects: tuple[GeometryParams, ...]
+    image: np.ndarray, geometry: FaceGeometry | None, effects: tuple[GeometryCommand, ...]
 ) -> GeometricResult:
     """Apply headless geometry only, without mutating input or invoking a provider."""
     if geometry is None:

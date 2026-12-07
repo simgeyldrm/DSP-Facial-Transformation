@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from dsp_facial_studio.effects.advanced_age import AdvancedAgeParams
 from dsp_facial_studio.effects.age import SkinEffect, SkinTextureParams
 from dsp_facial_studio.effects.catalog import (
     GLASSES_PRESETS,
@@ -241,6 +242,79 @@ class SkinCard(ControlCard):
         )
 
 
+class AgeCard(ControlCard):
+    def __init__(self, mode: QComboBox) -> None:
+        super().__init__("Illustrative aging and rejuvenation")
+        self.mode = mode
+        self.add(
+            "", note("Wrinkles use skin masks. Graying uses hair masks. Shape uses face geometry.")
+        )
+        self.wrinkles = self._component("Wrinkles", 45)
+        self.hair_gray = self._component("Hair graying", 55)
+        self.shape = self._component("Age-specific shape", 50)
+        mode.currentIndexChanged.connect(self.reset)
+        self.reset()
+
+    def _component(
+        self, name: str, initial: int
+    ) -> tuple[StudioCheckBox, ValueSlider, QPushButton, int]:
+        toggle = StudioCheckBox(name)
+        slider = ValueSlider(f"{name} intensity", 0, 100, initial)
+        reset = QPushButton("Reset")
+        reset.setAccessibleName(f"Reset {name.lower()}")
+        self.add("", toggle)
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(slider, 1)
+        layout.addWidget(reset)
+        self.add("", row)
+        slider.changed.connect(self.changed)
+        toggle.toggled.connect(slider.setEnabled)
+
+        def restore() -> None:
+            with QSignalBlocker(self):
+                toggle.setChecked(False)
+                slider.setEnabled(False)
+                slider.slider.setValue(initial)
+            self.changed.emit()
+
+        reset.clicked.connect(restore)
+        return toggle, slider, reset, initial
+
+    def reset(self) -> None:
+        mode = self.mode.currentData()
+        self._configured_mode = mode
+        with QSignalBlocker(self):
+            for index, (toggle, slider, reset, initial) in enumerate(
+                (self.wrinkles, self.hair_gray, self.shape)
+            ):
+                available = mode == SkinEffect.AGING or (
+                    index == 2 and mode == SkinEffect.REJUVENATION
+                )
+                toggle.setChecked(False)
+                toggle.setEnabled(available)
+                slider.setEnabled(False)
+                slider.slider.setValue(initial)
+                reset.setEnabled(available)
+        self.changed.emit()
+
+    def value(self) -> AdvancedAgeParams | None:
+        mode = self.mode.currentData()
+        if mode is None or mode != self._configured_mode:
+            return None
+        gray, wrinkles = 0.0, 0.0
+        if mode == SkinEffect.AGING:
+            wrinkles = self.wrinkles[1].fraction if self.wrinkles[0].isChecked() else 0.0
+            gray = self.hair_gray[1].fraction if self.hair_gray[0].isChecked() else 0.0
+        geometry = self.shape[1].fraction if self.shape[0].isChecked() else 0.0
+        return (
+            AdvancedAgeParams(mode, wrinkles, gray, geometry)
+            if wrinkles or gray or geometry
+            else None
+        )
+
+
 class ExpressionCard(ControlCard):
     def __init__(self) -> None:
         super().__init__("Expression")
@@ -304,6 +378,7 @@ class EffectControls:
         self.eyeshadow = PresetCard("Eyeshadow", "eyeshadow")
         self.blush = PresetCard("Blush", "blush")
         self.skin = SkinCard()
+        self.age = AgeCard(self.skin.mode)
         self.hair = PresetCard("Hair tint", "hair_tint")
         self.expression = ExpressionCard()
         self.shape = ShapeCard()
@@ -313,7 +388,7 @@ class EffectControls:
     def pages(self) -> tuple[tuple[str, tuple[ControlCard, ...]], ...]:
         return (
             ("Makeup", (self.lipstick, self.eyeshadow, self.blush)),
-            ("Skin texture", (self.skin,)),
+            ("Skin texture", (self.skin, self.age)),
             ("Hair tint", (self.hair,)),
             ("Expression", (self.expression,)),
             ("Face shape", (self.shape,)),
@@ -329,6 +404,7 @@ class EffectControls:
             blush=self.blush.value(),
             geometry=self.expression.value() + self.shape.value(),
             glasses=self.glasses.value(),
+            age=self.age.value(),
         )
 
     def reset(self) -> None:

@@ -14,11 +14,20 @@ import numpy as np
 from dsp_facial_studio.core.image_io import validate_image
 from dsp_facial_studio.vision.contracts import FaceGeometry, SegmentationMasks
 
+from .advanced_age import (
+    AdvancedAgeParams,
+    prepare_hair_graying,
+    prepare_wrinkles,
+    render_hair_graying,
+    render_wrinkles,
+)
 from .age import SkinScales, SkinTextureParams, apply_skin_texture, prepare_skin_texture
 from .catalog import get_preset
 from .contracts import LipstickParams, TintParams, _unit_value
 from .expressions import (
+    AgeGeometryParams,
     GeometricEffect,
+    GeometryCommand,
     GeometryParams,
     compile_facial_warps,
     prepare_facial_map,
@@ -68,12 +77,18 @@ class EffectRecipe:
     blush: TintParams | TintPresetRef | None = None
     geometry: tuple[GeometryParams, ...] = ()
     glasses: GlassesSettings | None = None
+    age: AdvancedAgeParams | None = None
 
     def __post_init__(self) -> None:
         if self.skin is not None and not isinstance(self.skin, SkinTextureParams):
             raise TypeError("Skin expects one SkinTextureParams, or None.")
         if self.skin_scales is not None and not isinstance(self.skin_scales, SkinScales):
             raise TypeError("skin_scales must be SkinScales.")
+        if self.age is not None and not isinstance(self.age, AdvancedAgeParams):
+            raise TypeError("age must be AdvancedAgeParams.")
+        if self.skin and self.skin.intensity and self.age and self.skin.effect != self.age.effect:
+            if self.age.wrinkles or self.age.hair_gray or self.age.geometry:
+                raise ValueError("Active skin texture and advanced age effects must share a mode.")
         if self.glasses is not None and not isinstance(self.glasses, GlassesSettings):
             raise TypeError("glasses must be GlassesSettings.")
         if not isinstance(self.geometry, tuple) or any(
@@ -98,18 +113,22 @@ class EffectRecipe:
         return choice
 
     @property
-    def active_geometry(self) -> tuple[GeometryParams, ...]:
-        return tuple(
+    def active_geometry(self) -> tuple[GeometryCommand, ...]:
+        effects = tuple(
             effect
             for effect in self.geometry
             if effect.intensity and effect.effect != GeometricEffect.NEUTRAL
         )
+        if self.age and self.age.geometry:
+            return (*effects, AgeGeometryParams(self.age.effect, self.age.geometry))
+        return effects
 
     @property
     def needs_masks(self) -> bool:
-        return bool(self.skin and self.skin.intensity) or any(
-            choice and choice.intensity for choice in map(self.tint, _COLOR_ORDER)
-        )
+        return bool(
+            (self.skin and self.skin.intensity)
+            or (self.age and (self.age.wrinkles or self.age.hair_gray))
+        ) or any(choice and choice.intensity for choice in map(self.tint, _COLOR_ORDER))
 
     @property
     def needs_geometry(self) -> bool:
@@ -327,11 +346,21 @@ class EffectComposer:
         if recipe.skin is not None and recipe.skin.intensity:
             key = (recipe.skin, recipe.skin_scales)
             frame = run.stage("skin", key, lambda: self._skin(run, frame, recipe))
+        if recipe.age and recipe.age.wrinkles:
+            strength = recipe.age.wrinkles
+            key = (*key, "wrinkles", strength)
+            frame = run.stage("wrinkles", key, lambda: self._wrinkles(run, frame, strength))
         for name in _COLOR_ORDER:
             params = recipe.tint(name)
             if params is not None and params.intensity:
                 key = (*key, name, params)
                 frame = run.stage(name, key, lambda f=frame, n=name, p=params: self._tint(f, n, p))
+            if name == "hair_tint" and recipe.age and recipe.age.hair_gray:
+                strength = recipe.age.hair_gray
+                key = (*key, "hair_gray", strength)
+                frame = run.stage(
+                    "hair_gray", key, lambda f=frame, s=strength: self._gray_hair(run, f, s)
+                )
         return frame
 
     def _skin(self, run: _RenderRun, frame: _Frame, recipe: EffectRecipe) -> _Frame:
@@ -346,6 +375,34 @@ class EffectComposer:
         result = apply_skin_texture(prepared, recipe.skin)
         return _Frame(result.image, prepared.coverage > 0, frame.warnings)
 
+    def _wrinkles(self, run: _RenderRun, frame: _Frame, strength: float) -> _Frame:
+        if self._geometry is None or self._masks is None:
+            return replace(
+                frame, warnings=(*frame.warnings, "Wrinkles require face geometry and skin masks.")
+            )
+        field = run.stage(
+            "wrinkle_field", None, lambda: prepare_wrinkles(self._geometry, self._masks)
+        )
+        if field.bounds is None:
+            return replace(
+                frame, warnings=(*frame.warnings, "No eligible skin or eye geometry for wrinkles.")
+            )
+        layer = render_wrinkles(frame.image, field, strength)
+        return _Frame(layer.image, frame.support | layer.effective_support, frame.warnings)
+
+    def _gray_hair(self, run: _RenderRun, frame: _Frame, strength: float) -> _Frame:
+        if self._masks is None:
+            return replace(
+                frame, warnings=(*frame.warnings, "Hair graying requires a source hair mask.")
+            )
+        field = run.stage("hair_gray_field", None, lambda: prepare_hair_graying(self._masks))
+        if field.bounds is None:
+            return replace(
+                frame, warnings=(*frame.warnings, "No eligible hair support for graying.")
+            )
+        layer = render_hair_graying(frame.image, field, strength)
+        return _Frame(layer.image, frame.support | layer.effective_support, frame.warnings)
+
     def _tint(self, frame: _Frame, name: str, params: TintParams) -> _Frame:
         if self._masks is None or (name == "blush" and self._geometry is None):
             return replace(frame, warnings=(*frame.warnings, f"{name} requires source analysis."))
@@ -353,7 +410,7 @@ class EffectComposer:
         result = _COLOR_RENDERERS[name](frame.image, self._masks, params, **kwargs)
         return _Frame(result.image, frame.support | (result.effective_mask > 0), frame.warnings)
 
-    def _make_warp(self, effects: tuple[GeometryParams, ...]) -> _WarpPlan:
+    def _make_warp(self, effects: tuple[GeometryCommand, ...]) -> _WarpPlan:
         if self._geometry is None:
             return _WarpPlan(None, None, ("Face geometry is unavailable for the requested warp.",))
         try:
@@ -361,6 +418,10 @@ class EffectComposer:
             warp = compose_inverse_map(prepare_facial_map(compiled))
         except UnsafeWarpError as exc:
             return _WarpPlan(None, None, (f"Geometry skipped: {exc}",))
+        except ValueError as exc:
+            if not any(isinstance(p, AgeGeometryParams) for p in effects):
+                raise
+            return _WarpPlan(None, None, (f"Age geometry unavailable: {exc}",))
         summary = GeometryDiagnostics(
             int(np.count_nonzero(warp.support)),
             float(warp.displacement.max(initial=0.0)),
@@ -373,7 +434,7 @@ class EffectComposer:
         return _WarpPlan(warp, summary, warnings)
 
     def _gather(
-        self, run: _RenderRun, recipe: EffectRecipe, effects: tuple[GeometryParams, ...]
+        self, run: _RenderRun, recipe: EffectRecipe, effects: tuple[GeometryCommand, ...]
     ) -> _Warped:
         frame = self._color(run, recipe)
         plan = (
@@ -410,6 +471,8 @@ class EffectComposer:
             recipe.skin_scales,
             *tuple(getattr(recipe, s) for s in _COLOR_ORDER),
             effects,
+            recipe.age.wrinkles if recipe.age else 0.0,
+            recipe.age.hair_gray if recipe.age else 0.0,
         )
         warped = run.stage("warped_rgb", base_key, lambda: self._gather(run, recipe, effects))
         frame, plan = warped.frame, warped.plan

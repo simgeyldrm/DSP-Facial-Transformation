@@ -287,6 +287,7 @@ class StillImageSession:
             blush = recipe.tint("blush")
             needs_face = bool(
                 recipe.active_geometry
+                or (recipe.age and recipe.age.wrinkles)
                 or (recipe.glasses and recipe.glasses.opacity)
                 or (blush and blush.intensity)
             )
@@ -346,6 +347,10 @@ class StillImageSession:
         with target.open("xb") as handle:
             handle.write(data.tobytes())
         recipe = asdict(self._recipe)
+        if not self._recipe.age or not any(
+            (self._recipe.age.wrinkles, self._recipe.age.hair_gray, self._recipe.age.geometry)
+        ):
+            recipe.pop("age")
         if self._recipe.glasses is not None:
             recipe["glasses_preset"] = asdict(get_glasses_preset(self._recipe.glasses.preset_id))
         recipe["resolved_tints"] = {
