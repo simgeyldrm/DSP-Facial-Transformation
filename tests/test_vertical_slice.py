@@ -43,7 +43,9 @@ def test_cli_headless_mode() -> None:
     assert exit_code == 0
 
 
-def test_pyside6_vertical_slice_offscreen(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pyside6_vertical_slice_offscreen(
+    monkeypatch: pytest.MonkeyPatch, own_studio_window
+) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication
@@ -63,7 +65,7 @@ def test_pyside6_vertical_slice_offscreen(monkeypatch: pytest.MonkeyPatch) -> No
 
     app = QApplication.instance() or QApplication([])
     engine = VerticalSliceEngine(SAMPLE_PATH, max_dimension=400)
-    window = create_main_window(engine)
+    window = own_studio_window(create_main_window(engine))
     assert "DSP Facial Studio" in window.windowTitle()
 
     window.show()

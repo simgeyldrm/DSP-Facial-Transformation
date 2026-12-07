@@ -177,14 +177,16 @@ def _wait_for_qt(predicate) -> None:
     assert predicate(), "Timed out waiting for the Inspector"
 
 
-def test_pyside6_inspector_tab_offscreen(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pyside6_inspector_tab_offscreen(
+    monkeypatch: pytest.MonkeyPatch, own_studio_window
+) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication([])
     dsp_engine = VerticalSliceEngine(SAMPLE_PATH, max_dimension=400)
     insp_engine = GeometryInspectorEngine(SAMPLE_PATH, max_dimension=400)
-    window = create_main_window(dsp_engine, insp_engine)
+    window = own_studio_window(create_main_window(dsp_engine, insp_engine))
 
     assert window.tabs.count() == 4
     assert window.tabs.tabText(2) == "DSP Laboratory"
@@ -231,7 +233,7 @@ def test_pyside6_inspector_tab_offscreen(monkeypatch: pytest.MonkeyPatch) -> Non
 
 @pytest.mark.parametrize("close_during_inference", [False, True])
 def test_inspector_coalesces_reloads_and_closes_after_active_inference(
-    monkeypatch: pytest.MonkeyPatch, close_during_inference: bool
+    monkeypatch: pytest.MonkeyPatch, close_during_inference: bool, own_studio_window
 ) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication, QFileDialog
@@ -251,7 +253,9 @@ def test_inspector_coalesces_reloads_and_closes_after_active_inference(
     optional.detect.side_effect = slow_detection
     monkeypatch.setattr(inspector_module, "OnnxFaceLandmarkerProvider", Mock(return_value=optional))
     engine = GeometryInspectorEngine(SAMPLE_PATH, max_dimension=400, enable_onnx=True)
-    window = create_main_window(VerticalSliceEngine(SAMPLE_PATH, max_dimension=400), engine)
+    window = own_studio_window(
+        create_main_window(VerticalSliceEngine(SAMPLE_PATH, max_dimension=400), engine)
+    )
     window.show()
     original = engine.original_image
     assert not original.flags.writeable
