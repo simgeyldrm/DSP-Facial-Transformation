@@ -13,6 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from dsp_facial_studio.app import VerticalSliceEngine, create_main_window, default_sample_path
+from dsp_facial_studio.effects.age import SkinEffect
 from dsp_facial_studio.effects.composition import EffectRecipe
 from dsp_facial_studio.effects.expressions import GeometricEffect
 from dsp_facial_studio.still_session import StillImageSession
@@ -711,6 +712,82 @@ def test_inspector_legacy_overlay_uses_cached_geometry(make_window, monkeypatch)
     np.testing.assert_array_equal(initial, window.insp_out_item.image)
     assert window._last_inspection is accepted
     callback.assert_not_called()
+
+
+def test_advanced_age_controls_preserve_mode_defaults_export_and_reset(make_window, tmp_path):
+    studio = make_window(lazy=True).still
+    load(studio)
+    studio.categories.setCurrentRow(1)
+    skin, age = studio.controls.skin, studio.controls.age
+    assert not age.shape[0].isEnabled()
+    skin.mode.setCurrentIndex(1)
+    assert studio.recipe.age is None
+    skin.strength.slider.setValue(0)
+    age.wrinkles[0].setChecked(True)
+    age.hair_gray[0].setChecked(True)
+    age.shape[0].setChecked(True)
+    age.wrinkles[1].slider.setValue(38)
+    wait_for(lambda: studio.export_ready)
+    assert studio.latest.request.recipe.age.wrinkles == 0.38
+    assert studio.latest.request.recipe.skin.intensity == 0
+    assert studio.latest.processed is not studio.latest.original
+    calls = studio.latest.calls
+    age.wrinkles[2].click()
+    wait_for(lambda: studio.export_ready)
+    assert studio.latest.request.recipe.age.wrinkles == 0
+    assert studio.latest.request.recipe.age.hair_gray == 0.55
+    assert studio.latest.calls == calls
+    path = tmp_path / "fr5-current.png"
+    completed = []
+    studio.exported.connect(completed.append)
+    assert studio.export_current(path, allow_working_resolution=True)
+    wait_for(lambda: bool(completed))
+    assert completed[0].error is None and path.is_file()
+    np.testing.assert_array_equal(
+        cv2.imread(str(path))[:, :, ::-1], pixels(studio.latest.processed)
+    )
+    skin.mode.setCurrentIndex(2)
+    assert not age.wrinkles[0].isEnabled() and not age.hair_gray[0].isEnabled()
+    assert not age.shape[0].isChecked() and studio.recipe.age is None
+    age.shape[0].setChecked(True)
+    wait_for(lambda: studio.export_ready)
+    assert studio.latest.request.recipe.active_geometry[-1].effect == SkinEffect.REJUVENATION
+    studio.reset_all()
+    wait_for(lambda: studio.export_ready)
+    assert studio.latest.request.recipe == EffectRecipe()
+    assert studio.latest.processed is studio.latest.original
+
+
+def test_pending_age_edit_and_reset_reject_stale_render(make_window, monkeypatch):
+    entered, release = Event(), Event()
+    renders = []
+    render = StillImageSession.render
+
+    def gated(owner, recipe, **kwargs):
+        if recipe.age:
+            renders.append((recipe.age.wrinkles, get_ident()))
+            entered.set()
+            assert release.wait(8), "Did not release active aging recipe."
+        return render(owner, recipe, **kwargs)
+
+    monkeypatch.setattr(StillImageSession, "render", gated)
+    studio = make_window(lazy=True).still
+    load(studio)
+    age = studio.controls.age
+    try:
+        studio.controls.skin.mode.setCurrentIndex(1)
+        age.wrinkles[0].setChecked(True)
+        wait_for(entered.is_set)
+        age.wrinkles[1].slider.setValue(80)
+        studio.reset_all()
+        assert studio.dispatcher.pending_count == 1
+        assert not studio.export_ready
+    finally:
+        release.set()
+    wait_for(lambda: studio.export_ready)
+    assert len(renders) == 1 and renders[0][1] != get_ident()
+    assert studio.stale_results >= 1 and studio.latest.request.recipe.age is None
+    assert studio.latest.original is studio.latest.processed
 
 
 def test_manual_first_corner_clears_when_picking_is_cancelled(make_window):
