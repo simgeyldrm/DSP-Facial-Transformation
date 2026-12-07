@@ -28,6 +28,7 @@ from dsp_facial_studio.effects.catalog import (
 from dsp_facial_studio.effects.composition import EffectRecipe, TintPresetRef
 from dsp_facial_studio.effects.expressions import GeometricEffect, GeometryParams
 from dsp_facial_studio.effects.glasses import GlassesSettings
+from dsp_facial_studio.effects.metrics import CHANGE_THRESHOLD, Metric, QualityMeasurements
 from dsp_facial_studio.studio_theme import StudioCheckBox
 from dsp_facial_studio.studio_worker import GeometryChoice, Point
 from dsp_facial_studio.vision.contracts import CANONICAL_LANDMARK_NAMES, clip_bbox_to_image
@@ -126,6 +127,86 @@ class ControlCard(QFrame):
         button = QPushButton("Reset effect")
         button.clicked.connect(reset)
         self.form.addRow(button)
+
+
+class QualityCard(ControlCard):
+    def __init__(self) -> None:
+        super().__init__("Scientific quality metrics")
+        self.calculate = QPushButton("Calculate metrics")
+        self.export = QPushButton("Save metrics JSON…")
+        self.message = note("Calculate for the current comparison.")
+        self.region = note("")
+        self.counts = note("")
+        self.values = {
+            name: note("—")
+            for name in ("Changed pixels", "PSNR", "MSE", "Face SSIM", "Face correlation")
+        }
+        self.add("", self.calculate)
+        self.add("", self.message)
+        for name, label in self.values.items():
+            self.add(name, label)
+        self.add("", self.counts)
+        self.add("", self.region)
+        self.add(
+            "",
+            note(
+                f"Working sRGB · max channel difference > {CHANGE_THRESHOLD:.2f}. "
+                "Both images are measured at the same coordinates."
+            ),
+        )
+        self.add("", self.export)
+
+    def show_metrics(
+        self,
+        report: QualityMeasurements | None,
+        message: str = "Calculate for the current comparison.",
+    ) -> None:
+        self.message.setText(message)
+        if report is None:
+            for label in self.values.values():
+                label.setText("—")
+            self.region.clear()
+            self.counts.clear()
+            return
+        region = report.face_region
+        ratio = report.changed_pixel_ratio
+        h, w = report.working_shape_hw
+        self.values["Changed pixels"].setText(
+            f"{ratio.value:.2%} ({report.changed_pixel_count:,} / {ratio.sample_count:,})"
+        )
+        for name, metric, spec in (
+            ("PSNR", report.psnr, ".2f"),
+            ("MSE", report.mse, ".6g"),
+            ("Face SSIM", report.face_ssim, ".5f"),
+            ("Face correlation", report.face_correlation, ".5f"),
+        ):
+            self.values[name].setText(self._metric_text(metric, spec))
+        self.counts.setText(
+            f"Exact float changes {report.exact_changed_pixel_count:,} · "
+            f"RGB8 changes {report.rgb8_changed_pixel_count:,} (before encoding)"
+        )
+        self.region.setText(f"Original and edited {w} × {h} working pixels.")
+        if region.bounds_xyxy:
+            x0, y0, x1, y1 = region.bounds_xyxy
+            provider = PROVIDER_LABELS.get(region.geometry_provider, region.geometry_provider)
+            self.region.setText(
+                f"{self.region.text()}\nFace [{x0},{x1}) × [{y0},{y1}) · "
+                f"{region.pixel_count:,} pixels · {provider}"
+            )
+
+    @staticmethod
+    def _metric_text(metric: Metric, spec: str) -> str:
+        if metric.status == "positive_infinity":
+            return "∞ dB (exact match)"
+        if metric.value is None:
+            return {
+                "zero_variance": "Undefined · flat face crop",
+                "missing_geometry": "Unavailable · no source face",
+                "invalid_geometry": "Unavailable · invalid source face",
+                "empty_roi": "Unavailable · empty face crop",
+                "insufficient_roi": "Unavailable · needs an 11 × 11 face crop",
+            }[metric.status]
+        return f"{metric.value:{spec}}{' dB' if metric.units == 'dB' else ''}"
 
 
 class PresetCard(ControlCard):

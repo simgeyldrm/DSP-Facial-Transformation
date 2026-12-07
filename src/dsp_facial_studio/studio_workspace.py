@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from time import perf_counter_ns
@@ -28,7 +29,13 @@ from PySide6.QtWidgets import (
 
 from dsp_facial_studio.effects.composition import EffectRecipe
 from dsp_facial_studio.still_session import StillImageSession
-from dsp_facial_studio.studio_controls import PROVIDER_LABELS, EffectControls, GeometryCard, note
+from dsp_facial_studio.studio_controls import (
+    PROVIDER_LABELS,
+    EffectControls,
+    GeometryCard,
+    QualityCard,
+    note,
+)
 from dsp_facial_studio.studio_view import ComparisonView
 from dsp_facial_studio.studio_worker import (
     GeometryChoice,
@@ -46,6 +53,7 @@ JPEG_FILTER = "JPEG image (*.jpg *.jpeg)"
 class StillStudio(QWidget):
     accepted = Signal(object)
     exported = Signal(object)
+    metrics_finished = Signal(object)
     shutdown_finished = Signal()
 
     def __init__(
@@ -64,6 +72,9 @@ class StillStudio(QWidget):
         self._saving = self._closing = False
         self.stale_results = 0
         self.latest: StudioResult | None = None
+        self.metrics_result: StudioResult | None = None
+        self.metrics_request_ms: float | None = None
+        self._measuring = False
         self.request_to_result_ms: float | None = None
         self.dispatcher = StillDispatcher(
             self,
@@ -76,6 +87,9 @@ class StillStudio(QWidget):
         self.dispatcher.shutdown_error.connect(self._shutdown_error)
 
         self.controls = EffectControls()
+        self.quality = QualityCard()
+        self.quality.calculate.clicked.connect(self.calculate_metrics)
+        self.quality.export.clicked.connect(self.export_metrics_dialog)
         self.geometry = GeometryCard(enable_onnx=enable_onnx)
         self.geometry.apply_requested.connect(self.apply_geometry)
         self.compare = ComparisonView()
@@ -119,7 +133,11 @@ class StillStudio(QWidget):
         self.compact_categories.hide()
         self._compact = False
         self.pages = QStackedWidget()
-        for category, cards in (*self.controls.pages, ("Geometry source", (self.geometry,))):
+        for category, cards in (
+            *self.controls.pages,
+            ("Quality metrics", (self.quality,)),
+            ("Geometry source", (self.geometry,)),
+        ):
             self.categories.addItem(category)
             self.compact_categories.addItem(category)
             container = QWidget()
@@ -128,7 +146,7 @@ class StillStudio(QWidget):
             contents.setSpacing(9)
             for card in cards:
                 contents.addWidget(card)
-                if card is not self.geometry:
+                if card not in (self.geometry, self.quality):
                     card.changed.connect(self._recipe_changed)
             contents.addStretch()
             scroll = QScrollArea()
@@ -217,6 +235,16 @@ class StillStudio(QWidget):
             and not self._closing
         )
 
+    @property
+    def metrics_ready(self) -> bool:
+        return bool(
+            self.export_ready
+            and not self._measuring
+            and self.metrics_result
+            and self.metrics_result.measurements
+            and self._is_current(self.metrics_result.request)
+        )
+
     def _is_current(self, request: StillRequest) -> bool:
         return (self._source_id, self._revision) == (request.source_id, request.revision)
 
@@ -252,6 +280,8 @@ class StillStudio(QWidget):
                 "Waiting to render",
                 "Waiting for geometry analysis",
                 "Exporting",
+                "Calculating metrics",
+                "Exporting metrics",
                 "Closing",
             }
         )
@@ -270,7 +300,9 @@ class StillStudio(QWidget):
         self.reset_button.setEnabled(editable and loaded)
         self.fit_button.setEnabled(loaded)
         self.actual_button.setEnabled(loaded)
-        self.export_button.setEnabled(self.export_ready)
+        self.export_button.setEnabled(self.export_ready and not self._measuring)
+        self.quality.calculate.setEnabled(self.export_ready and not self._measuring)
+        self.quality.export.setEnabled(self.metrics_ready)
 
     @Slot()
     def open_dialog(self) -> None:
@@ -313,8 +345,11 @@ class StillStudio(QWidget):
     @Slot()
     def reset_all(self) -> None:
         if not self._saving and not self._closing and self.latest:
+            revision = self._revision
             self.controls.reset()
             self._recipe_changed()
+            if revision == self._revision and (self._measuring or self.metrics_result):
+                self._queue()
 
     @Slot()
     def _recipe_changed(self) -> None:
@@ -346,6 +381,9 @@ class StillStudio(QWidget):
     def _queue(self, *, inspect: bool = False) -> None:
         assert self._path is not None
         self._revision += 1
+        self.metrics_result = self.metrics_request_ms = None
+        self._measuring = False
+        self.quality.show_metrics(None)
         self.dispatcher.submit(
             StillRequest(
                 self._source_id,
@@ -371,12 +409,27 @@ class StillStudio(QWidget):
         if not self._is_current(result.request):
             self.stale_results += 1
             return
-        if result.request.export_to is not None:
+        if result.request.calculate_metrics:
+            self._measuring = False
+            if result.error:
+                self.quality.show_metrics(None, "Calculation failed. See the status below.")
+                self._status("Metric calculation failed", result.error, error=True)
+            else:
+                self.metrics_result = result
+                self.quality.show_metrics(result.measurements, "Measured current working render.")
+                self._status("Ready", "Quality metrics calculated for the current comparison.")
+                self.metrics_request_ms = (perf_counter_ns() - result.request.submitted_ns) / 1e6
+            self._update_controls()
+            self.metrics_finished.emit(result)
+            return
+        if result.request.export_to is not None or result.request.metrics_to is not None:
             self._saving = False
             if result.error:
                 self._status("Export failed", result.error, error=True)
             else:
-                self._status("Export saved", str(result.request.export_to))
+                self._status(
+                    "Export saved", str(result.request.export_to or result.request.metrics_to)
+                )
             self._update_controls()
             self.exported.emit(result)
             return
@@ -468,7 +521,7 @@ class StillStudio(QWidget):
 
     @Slot()
     def export_dialog(self) -> None:
-        if not self.export_ready or self.latest is None or self._path is None:
+        if not self.export_ready or self._measuring or self.latest is None or self._path is None:
             return
         current = self.latest
         assert current.original and current.native_hw
@@ -500,7 +553,7 @@ class StillStudio(QWidget):
             self.export_current(path, allow_working_resolution=reduced)
 
     def export_current(self, path: Path, *, allow_working_resolution: bool = False) -> bool:
-        if not self.export_ready or self.latest is None or self._path is None:
+        if not self.export_ready or self._measuring or self.latest is None or self._path is None:
             return False
         self._saving = True
         self._status("Exporting")
@@ -515,6 +568,48 @@ class StillStudio(QWidget):
                 export_to=Path(path),
                 allow_working_resolution=allow_working_resolution,
             )
+        )
+        self._update_controls()
+        return True
+
+    @Slot()
+    def calculate_metrics(self) -> bool:
+        if not self.export_ready or self._measuring or self.latest is None:
+            return False
+        self._measuring = True
+        self.metrics_result = self.metrics_request_ms = None
+        self.quality.show_metrics(None, "Calculating…")
+        self.dispatcher.submit(
+            replace(self.latest.request, submitted_ns=perf_counter_ns(), calculate_metrics=True)
+        )
+        self._update_controls()
+        return True
+
+    @Slot()
+    def export_metrics_dialog(self) -> None:
+        if not self.metrics_ready or self._path is None:
+            return
+        current = self.metrics_result
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save scientific metrics",
+            str(self._path.with_name(f"{self._path.stem}-metrics.json")),
+            "JSON report (*.json)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if target and self.metrics_result is current:
+            path = Path(target)
+            self.export_current_metrics(
+                path if path.suffix.lower() == ".json" else path.with_suffix(".json")
+            )
+
+    def export_current_metrics(self, path: Path) -> bool:
+        if not self.metrics_ready or self.latest is None:
+            return False
+        self._saving = True
+        self._status("Exporting metrics")
+        self.dispatcher.submit(
+            replace(self.latest.request, submitted_ns=perf_counter_ns(), metrics_to=Path(path))
         )
         self._update_controls()
         return True
