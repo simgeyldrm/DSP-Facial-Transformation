@@ -43,11 +43,16 @@ class CameraDeviceCatalogue(QObject):
 
 
 class CameraSelector(ControlCard):
-    """Keep discovery independent of the only routable choice, the manual index."""
+    """Discover opaque Qt IDs independently of explicit capture activation."""
 
-    def __init__(self, catalogue: CameraDeviceCatalogue | None) -> None:
+    availability_changed = Signal()
+
+    def __init__(
+        self, catalogue: CameraDeviceCatalogue | None, *, named_capture: bool = False
+    ) -> None:
         super().__init__("Source settings")
         self._catalogue = catalogue
+        self._named_capture = named_capture
         self._devices: dict[bytes, CameraDevice] = {}
         self._selectable = False
         self._dirty = catalogue is not None
@@ -84,7 +89,21 @@ class CameraSelector(ControlCard):
 
     @property
     def manual(self) -> bool:
-        return self.names.currentData() is None
+        return self.identity is None
+
+    @property
+    def identity(self) -> bytes | None:
+        return self.names.currentData()
+
+    @property
+    def can_start(self) -> bool:
+        return self.manual or (self._named_capture and self.identity in self._devices)
+
+    def index_for(self, identity: bytes) -> int:
+        # PySide can store bytes as wrapped Python objects in QVariant. Compare values here.
+        return next(
+            (i for i in range(1, self.names.count()) if self.names.itemData(i) == identity), -1
+        )
 
     def _catalogue_changed(self) -> None:
         self._dirty = True
@@ -126,8 +145,9 @@ class CameraSelector(ControlCard):
             if identity is not None:
                 if identity not in self._devices:
                     self.names.addItem(label, identity)
-                self.names.setCurrentIndex(self.names.findData(identity))
+                self.names.setCurrentIndex(self.index_for(identity))
         self._show_selection()
+        self.availability_changed.emit()
 
     def _show_selection(self) -> None:
         self.names.setEnabled(self._selectable)
@@ -145,7 +165,11 @@ class CameraSelector(ControlCard):
                 else "No named cameras reported. Enter the OpenCV index."
             )
         elif self.names.currentData() in self._devices:
-            message = "Available in Qt. OpenCV binding unverified. Use the manual index to start."
+            message = (
+                "Available through Qt Multimedia. Start opens this camera."
+                if self._named_capture
+                else "Available in Qt. OpenCV binding unverified. Use the manual index to start."
+            )
         else:
             message = "Selected camera is unavailable. Refresh Devices or use the manual index."
         self.availability.setText(message)
