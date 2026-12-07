@@ -1,0 +1,273 @@
+"""CPU-only MediaPipe hair perception with source-space DSP refinement."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from dsp_facial_studio.core.image_io import validate_image
+from dsp_facial_studio.vision.contracts import FaceGeometry, SegmentationMasks
+from dsp_facial_studio.vision.model_registry import (
+    ModelIntegrityError,
+    ModelSpec,
+    default_model_dir,
+    verify_model_file,
+)
+from dsp_facial_studio.vision.onnx_provider import OptionalProviderUnavailableError
+from dsp_facial_studio.vision.segmentation import ClassicalSegmentationProvider
+
+REFERENCE = ModelSpec(
+    key="selfie_multiclass_reference",
+    version="c7b7e9e0",
+    filename="selfie_multiclass_256x256.tflite",
+    url=(
+        "https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Multiclass/"
+        "resolve/c7b7e9e0f1e73c10a12114379077b5257e60c25c/selfie_multiclass_256x256.tflite"
+    ),
+    publisher="Google MediaPipe / LiteRT Community",
+    license_name="Apache License 2.0",
+    source_repo="https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Multiclass",
+    expected_bytes=16_371_837,
+    sha256="c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0",
+)
+EXPORT = ModelSpec(
+    key="selfie_multiclass_onnx",
+    version="6db8421a",
+    filename="selfie_multiclass_256x256.onnx",
+    url=(
+        "https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX/"
+        "resolve/6db8421a7150ac20558f2c24675078eb3a1a04d0/onnx/model.onnx"
+    ),
+    publisher="Google MediaPipe (weights) / senty-au (ONNX conversion)",
+    license_name="Apache License 2.0",
+    source_repo="https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX",
+    expected_bytes=16_454_560,
+    sha256="35ec1ecd9ee7f85073c99c00020b7f6751b69506eeacf683bc8665f6117f85b0",
+)
+
+CLASSES = ("background", "hair", "body_skin", "face_skin", "clothes", "others")
+INPUT_SHAPE = (1, 256, 256, 3)
+OUTPUT_SHAPE = (1, 256, 256, len(CLASSES))
+_PROVIDER_FAILURES = (OptionalProviderUnavailableError, ModelIntegrityError, OSError, cv2.error)
+
+
+def model_input(image: np.ndarray) -> np.ndarray:
+    """Resize source RGB to the reference NHWC input and normalize to [-1, 1]."""
+    validate_image(image, allow_gray=False, require_unit_range=True)
+    resized = cv2.resize(image.astype(np.float32, copy=False), (256, 256))
+    return (2.0 * resized - 1.0)[None]
+
+
+def class_probabilities(logits: np.ndarray) -> np.ndarray:
+    """Apply per-pixel softmax to the verified export's raw logits."""
+    if logits.shape != OUTPUT_SHAPE or logits.dtype != np.float32 or not np.isfinite(logits).all():
+        raise OptionalProviderUnavailableError("Invalid multiclass segmentation output.")
+    weights = np.exp(logits - logits.max(axis=-1, keepdims=True))
+    return weights / weights.sum(axis=-1, keepdims=True)
+
+
+class SelfieMulticlass:
+    """Own a verified ONNX session on the caller's serialized processing lane."""
+
+    def __init__(self, model_dir: Path | None = None) -> None:
+        path = (model_dir or default_model_dir()) / EXPORT.filename
+        verify_model_file(path, EXPORT)
+        try:
+            import onnxruntime as ort
+
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 2
+            options.inter_op_num_threads = 1
+            # This validated graph carries a deprecated but supported Resize attribute.
+            options.log_severity_level = 3
+            session = ort.InferenceSession(
+                str(path), sess_options=options, providers=["CPUExecutionProvider"]
+            )
+            (input_tensor,) = session.get_inputs()
+            (output_tensor,) = session.get_outputs()
+            if (
+                tuple(input_tensor.shape) != INPUT_SHAPE
+                or tuple(output_tensor.shape) != OUTPUT_SHAPE
+                or input_tensor.type != "tensor(float)"
+                or output_tensor.type != "tensor(float)"
+            ):
+                raise ValueError("Unexpected multiclass tensor signature.")
+        except Exception as exc:
+            raise OptionalProviderUnavailableError(
+                f"Multiclass ONNX startup failed: {exc}"
+            ) from exc
+        self._session = session
+        self._input_name = input_tensor.name
+
+    def logits(self, image: np.ndarray) -> np.ndarray:
+        tensor = model_input(image)
+        try:
+            return self._session.run(None, {self._input_name: tensor})[0]
+        except Exception as exc:
+            raise OptionalProviderUnavailableError(
+                f"Multiclass ONNX inference failed: {exc}"
+            ) from exc
+
+
+@dataclass(frozen=True)
+class HairCoverage:
+    alpha: np.ndarray
+    protected_skin: np.ndarray
+    protected_background: np.ndarray
+    confidence: float
+    raw_hair: np.ndarray
+    part_protection: np.ndarray
+
+
+def _guided_hair(guide: np.ndarray, probability: np.ndarray) -> np.ndarray:
+    """Local linear guided filter with reflected borders and a variance floor."""
+    radius = int(np.clip(round(max(guide.shape) / 200), 2, 6))
+    kernel = (2 * radius + 1, 2 * radius + 1)
+
+    def mean(values: np.ndarray) -> np.ndarray:
+        return cv2.boxFilter(values, -1, kernel, borderType=cv2.BORDER_REFLECT_101)
+
+    mean_g, mean_p = mean(guide), mean(probability)
+    variance = np.maximum(mean(guide * guide) - mean_g * mean_g, 0.0)
+    slope = (mean(guide * probability) - mean_g * mean_p) / (variance + 0.0025)
+    intercept = mean_p - slope * mean_g
+    return np.clip(mean(slope) * guide + mean(intercept), 0.0, 1.0)
+
+
+def _central_part_protection(
+    rgb: np.ndarray,
+    guide: np.ndarray,
+    skin: np.ndarray,
+    box: tuple[float, float, float, float],
+) -> np.ndarray:
+    """Attenuate a narrow, bright scalp-like ridge tied to the detected hairline."""
+    h, w = guide.shape
+    x, y, bw, bh = box
+    result = np.zeros_like(guide)
+    xs = slice(max(0, int(x + 0.39 * bw)), min(w, int(np.ceil(x + 0.61 * bw))))
+    ys = slice(max(0, int(y - 0.42 * bh)), min(h, int(np.ceil(y + 0.08 * bh))))
+    local = guide[ys, xs]
+    if local.shape[0] < 5 or local.shape[1] < 5:
+        return result
+    width = 2 * max(2, round(0.033 * bw)) + 1
+    opened = cv2.morphologyEx(
+        local, cv2.MORPH_OPEN, np.ones((1, width), np.uint8), borderType=cv2.BORDER_REFLECT_101
+    )
+    ridge = local - opened
+    local_rgb = rgb[ys, xs]
+    warmth = local_rgb[..., 0] - local_rgb[..., 2]
+    local_skin = skin[ys, xs]
+    candidate = (
+        (ridge > 0.065) & (local > 0.23) & (warmth > 0.012) & (warmth < 0.18) & (local_skin > 0.015)
+    )
+    # Bridge small breaks to find components, then restrict protection to
+    # the actual ridge pixels in the strongest component near the skin edge.
+    reach = max(1, round(0.012 * bw))
+    linked = cv2.dilate(candidate.astype(np.uint8), np.ones((2 * reach + 1, 3), np.uint8))
+    count, labels = cv2.connectedComponents(linked)
+    near_skin = cv2.dilate(
+        (local_skin > 0.5).astype(np.uint8), np.ones((4 * reach + 1, 2 * reach + 1), np.uint8)
+    )
+    attached = np.zeros(count, dtype=bool)
+    attached[labels[near_skin > 0]] = True
+    attached[0] = False
+    score = np.bincount(labels[candidate], weights=ridge[candidate], minlength=count)
+    score[~attached] = 0.0
+    winner = int(score.argmax())
+    if score[winner] > 0.0:
+        ramp = np.clip((ridge - 0.065) / 0.14, 0.0, 1.0)
+        result[ys, xs] = np.where(candidate & (labels == winner), ramp * ramp * (3 - 2 * ramp), 0)
+    return result
+
+
+def refine_hair(
+    image: np.ndarray, probabilities: np.ndarray, box: tuple[float, float, float, float]
+) -> HairCoverage:
+    """Refine interpolated hair probabilities, protecting visible skin and background.
+
+    A weak band may connect to a confident component near the selected head.
+    Skin is a semantic proxy for exposed scalp. There is no scalp output class.
+    """
+    h, w = image.shape[:2]
+    probs = cv2.resize(probabilities[0], (w, h), interpolation=cv2.INTER_LINEAR)
+    background, hair, body, face, clothes, others = np.moveaxis(probs, -1, 0)
+    skin = body + face
+    protected_skin = (skin >= 0.48) & (skin >= hair + 0.13)
+    protected_background = (background >= 0.55) & (background >= hair + 0.17)
+    runner = np.maximum.reduce((skin, background, clothes, others))
+    eligible = (hair >= 0.18) & (hair >= 0.52 * runner)
+    eligible &= ~(protected_skin | protected_background)
+
+    # Seed on confident hair around the crown and temples. Eight-connectivity
+    # retains attached thin structures that would be removed by morphological opening.
+    x, y, bw, bh = box
+    xs = slice(max(0, int(x - 0.55 * bw)), min(w, int(np.ceil(x + 1.55 * bw))))
+    ys = slice(max(0, int(y - 1.05 * bh)), min(h, int(np.ceil(y + 0.65 * bh))))
+    n_labels, labels = cv2.connectedComponents(eligible.astype(np.uint8), connectivity=8)
+    seeds = (hair[ys, xs] >= 0.40) & (hair[ys, xs] >= runner[ys, xs])
+    selected = np.zeros(n_labels, dtype=bool)
+    selected[labels[ys, xs][seeds]] = True
+    selected[0] = False
+    support = selected[labels]
+
+    guide = cv2.cvtColor(image.astype(np.float32, copy=False), cv2.COLOR_RGB2GRAY)
+    refined = _guided_hair(guide, hair)
+    # Keep confident probability cores. Bound edge corrections so the guide
+    # cannot create hair from image gradients or erase strong model responses.
+    boundary = np.clip((0.79 - hair) / 0.36, 0.0, 1.0)
+    adjusted = hair + boundary * np.clip(refined - hair, -0.18, 0.18)
+    alpha = np.clip((adjusted - 0.18) / 0.64, 0.0, 1.0)
+    alpha *= alpha * (3.0 - 2.0 * alpha)
+    alpha[~support] = 0.0
+    part_protection = _central_part_protection(image, guide, skin, box)
+    alpha *= 1.0 - part_protection
+    confidence = float(np.mean(hair[support])) if support.any() else 0.0
+    return HairCoverage(
+        alpha, protected_skin, protected_background, confidence, hair, part_protection
+    )
+
+
+class HybridHairSegmentationProvider(ClassicalSegmentationProvider):
+    """Replace the hair stage only and fall back to the complete classical masks."""
+
+    name = "selfie_multiclass_256"
+    is_ml = True
+
+    def __init__(self, model_dir: Path | None = None) -> None:
+        self._model_dir = model_dir
+        self._model: SelfieMulticlass | None = None
+        self._failure: str | None = None
+
+    def hair_coverage(self, image: np.ndarray, geometry: FaceGeometry) -> HairCoverage:
+        if image.shape[:2] != geometry.image_shape:
+            raise ValueError("Image and geometry dimensions differ.")
+        if self._model is None:
+            self._model = SelfieMulticlass(self._model_dir)
+        rgb = np.repeat(image[:, :, None], 3, axis=2) if image.ndim == 2 else image
+        return refine_hair(rgb, class_probabilities(self._model.logits(rgb)), geometry.bbox)
+
+    def segment(self, img_rgb: np.ndarray, geometry: FaceGeometry) -> SegmentationMasks:
+        if self._failure is None:
+            try:
+                hair = self.hair_coverage(img_rgb, geometry)
+            except _PROVIDER_FAILURES as exc:
+                self._failure = str(exc)
+                self.close()
+            else:
+                return self._segment(img_rgb, geometry, hair_override=(hair.alpha, hair.confidence))
+        baseline = ClassicalSegmentationProvider().segment(img_rgb, geometry)
+        warning = f"Multiclass hair unavailable. Using classical segmentation. {self._failure}"
+        return replace(
+            baseline,
+            metadata={
+                **baseline.metadata,
+                "segmentation_fallback": warning,
+                "warnings": (*baseline.metadata["warnings"], warning),
+            },
+        )
+
+    def close(self) -> None:
+        self._model = None

@@ -567,6 +567,8 @@ class LiveSession:
                 if recipe.active:
                     self._queue_analysis(run, epoch, frame, recipe, key, projection)
                 rgb, support, warnings, applied = renderer.render(frame, recipe, projection)
+                if recipe.active and key is not None and key.geometry_warning:
+                    warnings = (key.geometry_warning, *warnings)
                 end = perf_counter_ns()
                 state = _frame_state(recipe, key, frame, projection)
                 with self._changed:
@@ -618,6 +620,8 @@ def _selected_face_changed(before: KeyframeAnalysis | None, after: KeyframeAnaly
     b = after.geometry if after else None
     if a is None or b is None:
         return a is not b
+    if a.provider_name != b.provider_name:
+        return True
     x, y, w, h = a.bbox
     u, v, bw, bh = b.bbox
     intersection = max(0, min(x + w, u + bw) - max(x, u)) * max(0, min(y + h, v + bh) - max(y, v))

@@ -72,6 +72,8 @@ PRESETS = validate_catalog(
         EffectPreset("hair.auburn", "Auburn", "hair_tint", (0.70, 0.22, 0.10), 0.90),
         EffectPreset("hair.ash-blonde", "Ash Blonde", "hair_tint", (0.80, 0.74, 0.60), 0.90),
         EffectPreset("hair.black", "Black", "hair_tint", (0.08, 0.07, 0.07), 0.90),
+        EffectPreset("hair.copper", "Copper", "hair_tint", (0.74, 0.37, 0.19), 0.90),
+        EffectPreset("hair.silver", "Silver", "hair_tint", (0.73, 0.75, 0.78), 0.90),
     )
 )
 _PRESET_BY_ID = {preset.identifier: preset for preset in PRESETS}

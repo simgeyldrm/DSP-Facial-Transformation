@@ -12,8 +12,14 @@ import numpy as np
 
 from dsp_facial_studio.camera import LiveFrame
 from dsp_facial_studio.effects.glasses import EyeAnchors
-from dsp_facial_studio.vision import ClassicalHaarGeometryProvider, ClassicalSegmentationProvider
+from dsp_facial_studio.vision import (
+    ClassicalHaarGeometryProvider,
+    ClassicalSegmentationProvider,
+    OnnxFaceLandmarkerProvider,
+)
 from dsp_facial_studio.vision.contracts import FaceGeometry, GeometryProvider, mask_support_slices
+from dsp_facial_studio.vision.model_registry import ModelIntegrityError
+from dsp_facial_studio.vision.onnx_provider import OptionalProviderUnavailableError
 
 
 @dataclass(frozen=True)
@@ -70,6 +76,7 @@ class KeyframeAnalysis:
     lip_ms: float
     total_ms: float
     lip_warning: str | None = None
+    geometry_warning: str | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -128,16 +135,31 @@ class LiveAnalyzer:
     def __init__(
         self,
         provider_factory: Callable[[], GeometryProvider] = ClassicalHaarGeometryProvider,
+        *,
+        fallback_factory: Callable[[], GeometryProvider] | None = None,
     ) -> None:
         self._provider_factory = provider_factory
+        self._fallback_factory = fallback_factory
         self._provider: GeometryProvider | None = None
+        self._fallback_warning: str | None = None
         self._segmenter = ClassicalSegmentationProvider()
+
+    def _detect(self, rgb: np.ndarray) -> FaceGeometry | None:
+        try:
+            if self._provider is None:
+                self._provider = self._provider_factory()
+            return self._provider.detect(rgb)
+        except (OptionalProviderUnavailableError, ModelIntegrityError, OSError) as exc:
+            if self._fallback_factory is None or self._fallback_warning is not None:
+                raise
+            self.close()
+            self._fallback_warning = f"Live ONNX geometry unavailable. Using Haar. {exc}"
+            self._provider = self._fallback_factory()
+            return self._provider.detect(rgb)
 
     def analyze(self, frame: LiveFrame, needs_lips: bool) -> KeyframeAnalysis:
         start = perf_counter_ns()
-        if self._provider is None:
-            self._provider = self._provider_factory()
-        face = self._provider.detect(frame.rgb)
+        face = self._detect(frame.rgb)
         detected = perf_counter_ns()
         lips, warning = None, None
         if face is not None and needs_lips:
@@ -172,12 +194,19 @@ class LiveAnalyzer:
             (segmented - detected) / 1e6,
             (perf_counter_ns() - start) / 1e6,
             warning,
+            geometry_warning=self._fallback_warning,
         )
 
     def close(self) -> None:
         provider, self._provider = self._provider, None
+        self._fallback_warning = None
         if provider is not None:
             provider.close()
+
+
+def hybrid_live_analyzer() -> LiveAnalyzer:
+    """Create the opt-in analyzer for the existing live-session worker lane."""
+    return LiveAnalyzer(OnnxFaceLandmarkerProvider, fallback_factory=ClassicalHaarGeometryProvider)
 
 
 def _fit_similarity(first: np.ndarray, last: np.ndarray) -> np.ndarray | None:
