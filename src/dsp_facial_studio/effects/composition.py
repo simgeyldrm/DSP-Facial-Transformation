@@ -13,6 +13,7 @@ import numpy as np
 
 from dsp_facial_studio.core.image_io import validate_image
 from dsp_facial_studio.vision.contracts import FaceGeometry, SegmentationMasks
+from dsp_facial_studio.vision.head_pose import POSE_IDS, HeadPose, fit_geometry_pose
 
 from .advanced_age import (
     AdvancedAgeParams,
@@ -32,9 +33,10 @@ from .expressions import (
     compile_facial_warps,
     prepare_facial_map,
 )
-from .glasses import EyeAnchors, GlassesFit, GlassesSettings, render_glasses
+from .glasses import EyeAnchors, GlassesFit, GlassesResult, GlassesSettings, render_glasses
 from .hair import render_hair_tint, render_natural_hair_tint
 from .makeup import render_blush, render_eyeshadow, render_lipstick
+from .pose_glasses import render_pose_glasses
 from .warp import InverseWarp, UnsafeWarpError, compose_inverse_map, resample_rgb
 
 DEFAULT_CACHE_BYTES = 128 * 1024**2
@@ -286,6 +288,7 @@ class EffectComposer:
         *,
         cache_budget_bytes: int = DEFAULT_CACHE_BYTES,
         natural_hair: bool = False,
+        pose_glasses: bool = False,
     ) -> None:
         if not isinstance(image, np.ndarray) or image.dtype != np.float32:
             raise TypeError("Expected RGB float32.")
@@ -294,6 +297,7 @@ class EffectComposer:
         self._source.setflags(write=False)
         self._cache = _StageCache(cache_budget_bytes)
         self._hair_renderer = render_natural_hair_tint if natural_hair else render_hair_tint
+        self._pose_glasses = pose_glasses
         self.set_analysis(geometry, masks)
 
     @property
@@ -343,7 +347,7 @@ class EffectComposer:
     def set_masks(self, masks: SegmentationMasks | None) -> None:
         """Replace only masks and keep source-geometry map and anchor caches."""
         self._masks = self._snapshot_masks(masks)
-        self._cache.retain("geometry_map", "output_anchors")
+        self._cache.retain("geometry_map", "output_anchors", "glasses_pose")
 
     def _color(self, run: _RenderRun, recipe: EffectRecipe) -> _Frame:
         frame = _Frame(self._source, np.zeros(self._source.shape[:2], dtype=bool))
@@ -470,6 +474,37 @@ class EffectComposer:
             return None, f"Eye anchor transport unavailable: {exc}"
         return replace(source, left=tuple(destination[0]), right=tuple(destination[1])), None
 
+    def _glasses(
+        self,
+        image: np.ndarray,
+        anchors: EyeAnchors | None,
+        settings: GlassesSettings,
+        warp: InverseWarp | None,
+        run: _RenderRun,
+        effects: tuple[GeometryCommand, ...],
+    ) -> GlassesResult:
+        geometry = self._geometry
+        if (
+            not self._pose_glasses
+            or geometry is None
+            or geometry.provider_name != "onnx_landmarker"
+        ):
+            return render_glasses(image, anchors, settings)
+
+        def prepare_pose() -> tuple[HeadPose | None, str | None]:
+            points = None
+            dense = geometry.dense_landmarks
+            if warp is not None and dense is not None and len(dense) == 478:
+                try:
+                    points = warp.transform_points(dense[list(POSE_IDS), :2])
+                except (UnsafeWarpError, ValueError):
+                    return None, "Glasses pose anchors could not be transported through the warp."
+            return fit_geometry_pose(geometry, points)
+
+        pose, warning = run.stage("glasses_pose", effects, prepare_pose)
+        result = render_pose_glasses(image, pose, settings)
+        return replace(result, warning=warning) if warning else result
+
     def _finish(self, run: _RenderRun, recipe: EffectRecipe) -> _Final:
         effects = recipe.active_geometry
         base_key = (
@@ -490,7 +525,9 @@ class EffectComposer:
             glasses = run.stage(
                 "glasses",
                 (base_key, recipe.glasses),
-                lambda: render_glasses(frame.image, anchors, recipe.glasses),
+                lambda: self._glasses(
+                    frame.image, anchors, recipe.glasses, plan.warp, run, effects
+                ),
             )
             warnings = (*frame.warnings, glasses.warning) if glasses.warning else frame.warnings
             frame = _Frame(glasses.image, frame.support | (glasses.alpha > 0), warnings)

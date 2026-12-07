@@ -100,7 +100,9 @@ class StillImageSession:
         self._segmenter = (
             HybridHairSegmentationProvider() if hybrid_quality else ClassicalSegmentationProvider()
         )
-        self._settings = _ProviderSettings()
+        self._settings = _ProviderSettings(
+            name="onnx_landmarker" if hybrid_quality and enable_onnx else "classical_haar"
+        )
         self._failed_onnx: str | None = None
         self._closed = False
         self._image: np.ndarray | None = None
@@ -166,7 +168,10 @@ class StillImageSession:
     def _load_image(self, decoded: np.ndarray, source: Path | None) -> tuple[int, int]:
         working = fit_image_dimensions(decoded, self._max_dimension)
         composer = EffectComposer(
-            working, cache_budget_bytes=self._budget, natural_hair=self._hybrid_quality
+            working,
+            cache_budget_bytes=self._budget,
+            natural_hair=self._hybrid_quality,
+            pose_glasses=self._hybrid_quality,
         )
         if self._image is not None:
             # Manual coordinates belong to the previous subject, even when the

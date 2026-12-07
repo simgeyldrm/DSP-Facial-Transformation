@@ -232,7 +232,10 @@ def create_main_window(
             self.setCentralWidget(self.tabs)
 
             self.still = StillStudio(
-                default_sample_path(), enable_onnx=enable_onnx, make_session=still_session_factory
+                default_sample_path(),
+                enable_onnx=enable_onnx,
+                prefer_onnx=hybrid_quality,
+                make_session=still_session_factory,
             )
             self.still.shutdown_finished.connect(self.close)
             self.still.scientific_snapshot_finished.connect(self._lab_snapshot_finished)
@@ -1138,7 +1141,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--hybrid-quality",
         action="store_true",
-        help="Opt into experimental CPU hair quality and ONNX Live Try-On geometry.",
+        help="Opt into experimental CPU hair quality, ONNX geometry and pose-aware glasses.",
     )
     args = parser.parse_args(argv)
 
