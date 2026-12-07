@@ -12,7 +12,7 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
 @dataclass(frozen=True)
 class ScienceRequest:
     revision: int
-    source: tuple[Path, int]
+    source: tuple[Path, int] | None
     compute: Callable
 
 
@@ -23,6 +23,8 @@ class _EngineOwner:
         self.source = (engine.image_path, 0) if engine is not None else None
 
     def run(self, request: ScienceRequest):
+        if request.source is None:
+            return request.compute(self.engine)
         path, _ = request.source
         if self.engine is None:
             self.engine = self.factory(path)
@@ -78,6 +80,7 @@ class ScienceLane(QObject):
         self._pending: ScienceRequest | None = None
         self._busy = self._closing = False
         self._used = engine is not None
+        self.peak_pending = 0
 
     @property
     def busy(self) -> bool:
@@ -87,6 +90,7 @@ class ScienceLane(QObject):
         if not self._closing:
             self._pending = request
             self._start_pending()
+            self.peak_pending = max(self.peak_pending, int(self._pending is not None))
 
     def discard_pending(self) -> None:
         self._pending = None

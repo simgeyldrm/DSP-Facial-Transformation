@@ -10,8 +10,9 @@ from time import perf_counter_ns
 import numpy as np
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
-from dsp_facial_studio.effects.composition import CacheInfo, EffectRecipe
+from dsp_facial_studio.effects.composition import CacheInfo, EffectRecipe, RenderResult
 from dsp_facial_studio.effects.metrics import QualityMeasurements
+from dsp_facial_studio.scientific_lab import StillSnapshot
 from dsp_facial_studio.still_session import AnalysisCalls, StillImageSession
 from dsp_facial_studio.vision.contracts import PartLocation
 from dsp_facial_studio.vision.legacy_landmarks import LegacyReference, geometry_reference
@@ -41,6 +42,7 @@ class StillRequest:
     calculate_metrics: bool = False
     metrics_to: Path | None = None
     source_rgb: np.ndarray | None = field(default=None, compare=False, repr=False)
+    scientific_transfer: bool = False
 
     @property
     def render_key(self) -> tuple[int, int, EffectRecipe, GeometryChoice]:
@@ -83,6 +85,7 @@ class StudioResult:
     legacy: LegacyReference | None = None
     parts: tuple[PartLocation, ...] = ()
     measurements: QualityMeasurements | None = None
+    scientific_snapshot: StillSnapshot | None = None
 
 
 class StillWorker(QObject):
@@ -97,7 +100,7 @@ class StillWorker(QObject):
         self._original: DisplayFrame | None = None
         self._source_id: int | None = None
         self._rendered: tuple[int, int, EffectRecipe, GeometryChoice] | None = None
-        self._rendered_image: np.ndarray | None = None
+        self._rendered_result: RenderResult | None = None
         self._measurements: QualityMeasurements | None = None
 
     @Slot(object)
@@ -109,10 +112,24 @@ class StillWorker(QObject):
                 self._session = self._make_session()
             session = self._session
             key = request.render_key
+            if request.scientific_transfer:
+                stage = "Transferring scientific snapshot"
+                if key != self._rendered or self._rendered_result is None:
+                    raise ValueError("The selected revision has no current render.")
+                snapshot = session.scientific_snapshot(
+                    self._rendered_result,
+                    source_id=request.source_id,
+                    revision=request.revision,
+                    name=request.source_name,
+                )
+                self.completed.emit(
+                    StudioResult(request, stage, calls=session.calls, scientific_snapshot=snapshot)
+                )
+                return
             if request.calculate_metrics or request.metrics_to is not None:
                 stage = "Calculating metrics" if request.calculate_metrics else "Exporting metrics"
                 self.phase.emit(request, stage)
-                if key != self._rendered or self._rendered_image is None:
+                if key != self._rendered or self._rendered_result is None:
                     raise ValueError("The selected revision has no current render.")
                 if request.metrics_to is not None:
                     if self._measurements is None:
@@ -126,7 +143,7 @@ class StillWorker(QObject):
                     self.completed.emit(StudioResult(request, stage))
                 else:
                     self._measurements = None
-                    self._measurements = session.measure_render(self._rendered_image)
+                    self._measurements = session.measure_render(self._rendered_result.image)
                     self.completed.emit(
                         StudioResult(
                             request,
@@ -149,7 +166,7 @@ class StillWorker(QObject):
                 return
 
             timings = {}
-            self._rendered = self._rendered_image = self._measurements = None
+            self._rendered = self._rendered_result = self._measurements = None
             if request.source_id != self._source_id:
                 stage = "Loading"
                 self.phase.emit(request, stage)
@@ -197,7 +214,9 @@ class StillWorker(QObject):
             )
             timings["worker_total"] = (perf_counter_ns() - start) / 1e6
             result.image.setflags(write=False)
-            self._rendered_image = result.image
+            result.effective_support.setflags(write=False)
+            result.changed_pixels.setflags(write=False)
+            self._rendered_result = result
             self._rendered = key
             self.completed.emit(
                 StudioResult(
@@ -232,7 +251,7 @@ class StillWorker(QObject):
             problem = f"{type(exc).__name__}: {exc}"
         finally:
             self._session = self._original = self._rendered = None
-            self._rendered_image = self._measurements = None
+            self._rendered_result = self._measurements = None
             self.retired.emit(problem)
             QThread.currentThread().quit()
 

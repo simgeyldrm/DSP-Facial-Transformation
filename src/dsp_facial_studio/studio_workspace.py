@@ -56,6 +56,8 @@ class StillStudio(QWidget):
     accepted = Signal(object)
     exported = Signal(object)
     metrics_finished = Signal(object)
+    scientific_snapshot_finished = Signal(object)
+    revision_changed = Signal()
     shutdown_finished = Signal()
 
     def __init__(
@@ -78,6 +80,7 @@ class StillStudio(QWidget):
         self.metrics_result: StudioResult | None = None
         self.metrics_request_ms: float | None = None
         self._measuring = False
+        self._scientific_pending = False
         self.request_to_result_ms: float | None = None
         self.dispatcher = StillDispatcher(
             self,
@@ -243,6 +246,7 @@ class StillStudio(QWidget):
             self.latest
             and self._is_current(self.latest.request)
             and not self._saving
+            and not self._scientific_pending
             and not self._closing
         )
 
@@ -417,6 +421,7 @@ class StillStudio(QWidget):
 
     def _queue(self, *, inspect: bool = False) -> None:
         self._revision += 1
+        self._scientific_pending = False
         self.metrics_result = self.metrics_request_ms = None
         self._measuring = False
         self.quality.show_metrics(None)
@@ -433,6 +438,7 @@ class StillStudio(QWidget):
             )
         )
         self._update_controls()
+        self.revision_changed.emit()
 
     @Slot(object, str)
     def _phase(self, request: StillRequest, stage: str) -> None:
@@ -445,6 +451,11 @@ class StillStudio(QWidget):
             return
         if not self._is_current(result.request):
             self.stale_results += 1
+            return
+        if result.request.scientific_transfer:
+            self._scientific_pending = False
+            self._update_controls()
+            self.scientific_snapshot_finished.emit(result)
             return
         if result.request.calculate_metrics:
             self._measuring = False
@@ -626,6 +637,16 @@ class StillStudio(QWidget):
         self.quality.show_metrics(None, "Calculating…")
         self.dispatcher.submit(
             replace(self.latest.request, submitted_ns=perf_counter_ns(), calculate_metrics=True)
+        )
+        self._update_controls()
+        return True
+
+    def request_scientific_snapshot(self) -> bool:
+        if not self.export_ready or self._measuring or self.latest is None:
+            return False
+        self._scientific_pending = True
+        self.dispatcher.submit(
+            replace(self.latest.request, scientific_transfer=True, submitted_ns=perf_counter_ns())
         )
         self._update_controls()
         return True

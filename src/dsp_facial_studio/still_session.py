@@ -28,6 +28,7 @@ from dsp_facial_studio.effects.metrics import (
     measure_quality,
     measurement_payload,
 )
+from dsp_facial_studio.scientific_lab import StillSnapshot
 from dsp_facial_studio.vision import (
     ClassicalHaarGeometryProvider,
     ClassicalSegmentationProvider,
@@ -348,6 +349,38 @@ class StillImageSession:
         image, _ = self._require_image()
         self.prepare_geometry()
         return measure_quality(image, rendered_image, self._face)
+
+    def scientific_snapshot(
+        self, rendered: RenderResult, *, source_id: int, revision: int, name: str
+    ) -> StillSnapshot:
+        """Pin the current analysis without detecting, segmenting or rendering again."""
+        image, composer = self._require_image()
+        if rendered.image.shape != image.shape:
+            raise ValueError("Scientific snapshot requires the current working dimensions.")
+
+        def immutable(array: np.ndarray) -> np.ndarray:
+            if array.flags.writeable:
+                array = array.copy()
+                array.setflags(write=False)
+            return array.view()
+
+        geometry, masks = composer.source_analysis()
+        return StillSnapshot(
+            source_id,
+            revision,
+            name,
+            image.view(),
+            replace(
+                rendered,
+                image=immutable(rendered.image),
+                effective_support=immutable(rendered.effective_support),
+                changed_pixels=immutable(rendered.changed_pixels),
+            ),
+            geometry,
+            masks,
+            self._settings.name,
+            self._recipe,
+        )
 
     def export_measurements(
         self, path: str | Path, report: QualityMeasurements, *, source_id: int, revision: int

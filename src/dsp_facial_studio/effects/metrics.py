@@ -41,7 +41,11 @@ class StillDiagnostics:
 
 
 def analyze_still(
-    original: np.ndarray, render: RenderResult, *, cutoff_ratio: float = 0.15
+    original: np.ndarray,
+    render: RenderResult,
+    *,
+    cutoff_ratio: float = 0.15,
+    spectra: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> StillDiagnostics:
     """Compare source and output rasters at their shared working resolution."""
     if original.shape != render.image.shape:
@@ -50,7 +54,9 @@ def analyze_still(
     rgb = srgb_to_linear(render.image) - srgb_to_linear(original)
     dy = linear_luminance(rgb)
     chroma = rgb - dy[..., None]
-    start, finish = compute_fft2(original), compute_fft2(render.image)
+    start, finish = (
+        spectra if spectra is not None else (compute_fft2(original), compute_fft2(render.image))
+    )
     start_log, finish_log, peak = comparable_log_spectra(start, finish)
     return StillDiagnostics(
         delta,

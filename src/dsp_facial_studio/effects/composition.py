@@ -305,6 +305,10 @@ class EffectComposer:
     def source_image(self) -> np.ndarray:
         return self._source.copy()
 
+    def source_analysis(self) -> tuple[FaceGeometry | None, SegmentationMasks | None]:
+        """Return detached source-coordinate geometry and masks for explicit inspection."""
+        return self._snapshot_geometry(self._geometry), self._snapshot_masks(self._masks)
+
     def _snapshot_masks(self, masks: SegmentationMasks | None) -> SegmentationMasks | None:
         if masks is None:
             return None
