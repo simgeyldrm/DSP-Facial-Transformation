@@ -91,6 +91,15 @@ class ClassicalSegmentationProvider(SegmentationProvider):
     is_ml = False
 
     def segment(self, img_rgb: np.ndarray, geometry: FaceGeometry) -> SegmentationMasks:
+        return self._segment(img_rgb, geometry)
+
+    def _segment(
+        self,
+        img_rgb: np.ndarray,
+        geometry: FaceGeometry,
+        *,
+        hair_override: tuple[np.ndarray, float] | None = None,
+    ) -> SegmentationMasks:
         validate_image(img_rgb, allow_gray=True, allow_rgb=True)
         height, width = img_rgb.shape[:2]
         if (height, width) != geometry.image_shape:
@@ -147,13 +156,16 @@ class ClassicalSegmentationProvider(SegmentationProvider):
         # 7. Oriented cheek blush/contour masks restricted to skin & face_oval
         cheeks = self._segment_cheeks((height, width), geometry, skin, face_oval, iod)
 
-        # 8. Multi-seed + GrabCut hair mask in head-expanded ROI
-        hair, hair_conf, hair_cov = self._segment_hair(rgb_u8, geometry, face_oval, skin, iod)
-        if hair_conf < 0.25:
-            warnings.append(
-                f"Low classical hair segmentation confidence ({hair_conf:.2f}); "
-                "hair color may blend with background or face is close to frame border."
-            )
+        if hair_override is None:
+            hair, hair_conf, hair_cov = self._segment_hair(rgb_u8, geometry, face_oval, skin, iod)
+            if hair_conf < 0.25:
+                warnings.append(
+                    f"Low classical hair segmentation confidence ({hair_conf:.2f}); "
+                    "hair color may blend with background or face is close to frame border."
+                )
+        else:
+            hair, hair_conf = hair_override
+            hair_cov = np.mean(hair > 0.5)
 
         metadata = {
             "provider_name": self.name,

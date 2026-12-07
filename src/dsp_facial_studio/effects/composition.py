@@ -33,7 +33,7 @@ from .expressions import (
     prepare_facial_map,
 )
 from .glasses import EyeAnchors, GlassesFit, GlassesSettings, render_glasses
-from .hair import render_hair_tint
+from .hair import render_hair_tint, render_natural_hair_tint
 from .makeup import render_blush, render_eyeshadow, render_lipstick
 from .warp import InverseWarp, UnsafeWarpError, compose_inverse_map, resample_rgb
 
@@ -41,9 +41,8 @@ DEFAULT_CACHE_BYTES = 128 * 1024**2
 _COLOR_ORDER = ("hair_tint", "lipstick", "eyeshadow", "blush")
 _COLOR_RENDERERS = dict(
     zip(
-        _COLOR_ORDER,
+        _COLOR_ORDER[1:],
         (
-            render_hair_tint,
             render_lipstick,
             render_eyeshadow,
             render_blush,
@@ -286,6 +285,7 @@ class EffectComposer:
         masks: SegmentationMasks | None = None,
         *,
         cache_budget_bytes: int = DEFAULT_CACHE_BYTES,
+        natural_hair: bool = False,
     ) -> None:
         if not isinstance(image, np.ndarray) or image.dtype != np.float32:
             raise TypeError("Expected RGB float32.")
@@ -293,6 +293,7 @@ class EffectComposer:
         self._source = image.copy(order="C")
         self._source.setflags(write=False)
         self._cache = _StageCache(cache_budget_bytes)
+        self._hair_renderer = render_natural_hair_tint if natural_hair else render_hair_tint
         self.set_analysis(geometry, masks)
 
     @property
@@ -411,7 +412,8 @@ class EffectComposer:
         if self._masks is None or (name == "blush" and self._geometry is None):
             return replace(frame, warnings=(*frame.warnings, f"{name} requires source analysis."))
         kwargs = {"geometry": self._geometry} if name == "blush" else {}
-        result = _COLOR_RENDERERS[name](frame.image, self._masks, params, **kwargs)
+        renderer = self._hair_renderer if name == "hair_tint" else _COLOR_RENDERERS[name]
+        result = renderer(frame.image, self._masks, params, **kwargs)
         return _Frame(result.image, frame.support | (result.effective_mask > 0), frame.warnings)
 
     def _make_warp(self, effects: tuple[GeometryCommand, ...]) -> _WarpPlan:

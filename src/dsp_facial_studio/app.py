@@ -124,6 +124,7 @@ def create_main_window(
     inspector_engine: GeometryInspectorEngine | None = None,
     *,
     enable_onnx: bool = False,
+    hybrid_quality: bool = False,
     initial_still_path: Path | None = None,
     still_session_factory: Callable[[], StillImageSession] | None = None,
     live_source_factory: Callable[[CameraSettings], FrameSource] | None = None,
@@ -159,7 +160,19 @@ def create_main_window(
         StudioCheckBox,
         configure_offscreen_fonts,
     )
-    from dsp_facial_studio.studio_workspace import StillStudio
+    from dsp_facial_studio.studio_workspace import WORKING_LIMIT, StillStudio
+
+    if hybrid_quality:
+        from dsp_facial_studio.live_analysis import hybrid_live_analyzer
+        from dsp_facial_studio.still_session import StillImageSession
+
+        enable_onnx = True
+        still_session_factory = still_session_factory or partial(
+            StillImageSession, enable_onnx=True, hybrid_quality=True, max_dimension=WORKING_LIMIT
+        )
+        live_session_factory = live_session_factory or partial(
+            LiveSession, analyzer_factory=hybrid_live_analyzer
+        )
 
     configure_offscreen_fonts()
     pg.setConfigOptions(imageAxisOrder="row-major", antialias=True)
@@ -1120,7 +1133,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--enable-onnx",
         action="store_true",
-        help="Offer optional local ONNX geometry (requires academic approval).",
+        help="Offer optional local ONNX geometry in Still Studio and the inspector.",
+    )
+    parser.add_argument(
+        "--hybrid-quality",
+        action="store_true",
+        help="Opt into experimental CPU hair quality and ONNX Live Try-On geometry.",
     )
     args = parser.parse_args(argv)
 
@@ -1145,7 +1163,11 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtWidgets import QApplication
 
     app = QApplication(sys.argv)
-    window = create_main_window(enable_onnx=args.enable_onnx, initial_still_path=args.image)
+    window = create_main_window(
+        enable_onnx=args.enable_onnx,
+        hybrid_quality=args.hybrid_quality,
+        initial_still_path=args.image,
+    )
     window.show()
     return app.exec()
 

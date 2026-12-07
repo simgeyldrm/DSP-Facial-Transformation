@@ -14,7 +14,7 @@ def test_catalog_retains_original_tint_colors_and_order() -> None:
         "lipstick": 4,
         "eyeshadow": 3,
         "blush": 2,
-        "hair_tint": 4,
+        "hair_tint": 6,
     }
     expected = {
         "lipstick.classic-red": (0.72, 0.10, 0.15),
@@ -30,6 +30,8 @@ def test_catalog_retains_original_tint_colors_and_order() -> None:
         "hair.auburn": (0.70, 0.22, 0.10),
         "hair.ash-blonde": (0.80, 0.74, 0.60),
         "hair.black": (0.08, 0.07, 0.07),
+        "hair.copper": (0.74, 0.37, 0.19),
+        "hair.silver": (0.73, 0.75, 0.78),
     }
     assert tuple(p.identifier for p in PRESETS) == tuple(expected)
     assert {p.identifier: p.target_rgb for p in PRESETS} == expected

@@ -43,6 +43,7 @@ from dsp_facial_studio.vision.contracts import (
 )
 from dsp_facial_studio.vision.model_registry import ModelIntegrityError
 from dsp_facial_studio.vision.onnx_provider import OptionalProviderUnavailableError
+from dsp_facial_studio.vision.selfie_segmentation import HybridHairSegmentationProvider
 
 _PROVIDER_NAMES = ("classical_haar", "manual", "onnx_landmarker", "classical_parts")
 _PROVIDER_ERRORS = (
@@ -79,6 +80,7 @@ class StillImageSession:
         self,
         *,
         enable_onnx: bool = False,
+        hybrid_quality: bool = False,
         max_dimension: int | None = None,
         cache_budget_bytes: int = DEFAULT_CACHE_BYTES,
     ) -> None:
@@ -88,11 +90,16 @@ class StillImageSession:
             raise ValueError("cache_budget_bytes must be a nonnegative integer.")
         if type(enable_onnx) is not bool:
             raise TypeError("enable_onnx must be a boolean.")
+        if type(hybrid_quality) is not bool:
+            raise TypeError("hybrid_quality must be a boolean.")
         self._enable_onnx = enable_onnx
+        self._hybrid_quality = hybrid_quality
         self._max_dimension = max_dimension
         self._budget = cache_budget_bytes
         self._providers: dict[str, GeometryProvider] = {}
-        self._segmenter = ClassicalSegmentationProvider()
+        self._segmenter = (
+            HybridHairSegmentationProvider() if hybrid_quality else ClassicalSegmentationProvider()
+        )
         self._settings = _ProviderSettings()
         self._failed_onnx: str | None = None
         self._closed = False
@@ -158,7 +165,9 @@ class StillImageSession:
 
     def _load_image(self, decoded: np.ndarray, source: Path | None) -> tuple[int, int]:
         working = fit_image_dimensions(decoded, self._max_dimension)
-        composer = EffectComposer(working, cache_budget_bytes=self._budget)
+        composer = EffectComposer(
+            working, cache_budget_bytes=self._budget, natural_hair=self._hybrid_quality
+        )
         if self._image is not None:
             # Manual coordinates belong to the previous subject, even when the
             # replacement image has identical dimensions.
@@ -315,7 +324,10 @@ class StillImageSession:
             start = perf_counter_ns()
             self._segmentation_calls += 1
             try:
-                composer.set_masks(self._segmenter.segment(image, self._face))
+                masks = self._segmenter.segment(image, self._face)
+                composer.set_masks(masks)
+                if fallback := masks.metadata.get("segmentation_fallback"):
+                    self._warnings = (*self._warnings, fallback)
             except _PROVIDER_ERRORS as exc:
                 self._warnings = (*self._warnings, f"Segmentation: {exc}")
             self._segmented = True
@@ -464,3 +476,5 @@ class StillImageSession:
         providers, self._providers = self._providers, {}
         for provider in providers.values():
             provider.close()
+        if isinstance(self._segmenter, HybridHairSegmentationProvider):
+            self._segmenter.close()
