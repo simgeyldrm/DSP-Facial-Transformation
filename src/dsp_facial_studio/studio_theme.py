@@ -8,11 +8,8 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QLabel,
     QStyle,
     QStyleOptionButton,
-    QVBoxLayout,
-    QWidget,
 )
 
 STUDIO_STYLE = """
@@ -107,20 +104,3 @@ def configure_offscreen_fonts() -> None:
             if path.is_file():
                 QFontDatabase.addApplicationFont(str(path))
         app.setFont(QFont("Segoe UI", 10))
-
-
-def live_placeholder() -> QWidget:
-    pane = QWidget()
-    layout = QVBoxLayout(pane)
-    title = QLabel("Live Try-On")
-    title.setProperty("role", "heading")
-    title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    status = QLabel("Camera controls and live preview are planned for Phase 4C.")
-    status.setProperty("role", "secondary")
-    status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    status.setWordWrap(True)
-    layout.addStretch()
-    layout.addWidget(title)
-    layout.addWidget(status)
-    layout.addStretch()
-    return pane

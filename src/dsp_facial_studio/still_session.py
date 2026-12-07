@@ -12,7 +12,7 @@ from time import perf_counter_ns
 import cv2
 import numpy as np
 
-from dsp_facial_studio.core.image_io import fit_image_dimensions, load_image
+from dsp_facial_studio.core.image_io import fit_image_dimensions, load_image, validate_image
 from dsp_facial_studio.effects.catalog import get_glasses_preset
 from dsp_facial_studio.effects.composition import (
     DEFAULT_CACHE_BYTES,
@@ -145,7 +145,17 @@ class StillImageSession:
     def load(self, path: str | Path) -> tuple[int, int]:
         self._ensure_open()
         source = Path(path).resolve(strict=True)
-        decoded = load_image(source)
+        return self._load_image(load_image(source), source)
+
+    def load_rgb(self, rgb: np.ndarray) -> tuple[int, int]:
+        """Load an owned copy of a captured sRGB raster without touching the filesystem."""
+        self._ensure_open()
+        validate_image(rgb, allow_gray=False, require_unit_range=True)
+        if rgb.dtype != np.float32:
+            raise ValueError("A captured image must be float32 RGB.")
+        return self._load_image(rgb.copy(order="C"), None)
+
+    def _load_image(self, decoded: np.ndarray, source: Path | None) -> tuple[int, int]:
         working = fit_image_dimensions(decoded, self._max_dimension)
         composer = EffectComposer(working, cache_budget_bytes=self._budget)
         if self._image is not None:
@@ -365,9 +375,10 @@ class StillImageSession:
         """Write selected output once. Return its local recipe/resolution manifest."""
         image, _ = self._require_image()
         original_path = self._path
-        assert original_path is not None
         target = Path(path).resolve()
-        if target == original_path or (target.exists() and target.samefile(original_path)):
+        if original_path is not None and (
+            target == original_path or (target.exists() and target.samefile(original_path))
+        ):
             raise ValueError("Export destination must differ from the source.")
         ext = target.suffix.lower()
         if ext not in (".png", ".jpg", ".jpeg"):

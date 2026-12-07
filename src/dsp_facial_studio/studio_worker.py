@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import perf_counter_ns
 
@@ -31,7 +31,7 @@ class GeometryChoice:
 class StillRequest:
     source_id: int
     revision: int
-    path: Path
+    path: Path | None
     recipe: EffectRecipe
     geometry: GeometryChoice
     submitted_ns: int
@@ -40,10 +40,15 @@ class StillRequest:
     allow_working_resolution: bool = False
     calculate_metrics: bool = False
     metrics_to: Path | None = None
+    source_rgb: np.ndarray | None = field(default=None, compare=False, repr=False)
 
     @property
     def render_key(self) -> tuple[int, int, EffectRecipe, GeometryChoice]:
         return (self.source_id, self.revision, self.recipe, self.geometry)
+
+    @property
+    def source_name(self) -> str:
+        return self.path.name if self.path is not None else "Camera snapshot"
 
 
 @dataclass(frozen=True, eq=False)
@@ -148,7 +153,13 @@ class StillWorker(QObject):
             if request.source_id != self._source_id:
                 stage = "Loading"
                 self.phase.emit(request, stage)
-                session.load(request.path)
+                if request.source_rgb is not None:
+                    session.load_rgb(request.source_rgb)
+                    request = replace(request, source_rgb=None)
+                elif request.path is not None:
+                    session.load(request.path)
+                else:
+                    raise ValueError("No still image was supplied for this source.")
                 self._original = DisplayFrame.from_rgb(session.original())
                 self._source_id = request.source_id
                 timings["load_and_preview"] = (perf_counter_ns() - start) / 1e6

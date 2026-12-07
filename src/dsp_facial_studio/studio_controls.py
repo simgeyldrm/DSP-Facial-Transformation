@@ -265,6 +265,18 @@ class PresetCard(ControlCard):
             return GlassesSettings(identifier, self.amount.fraction, self.scale.fraction)
         return TintPresetRef(identifier, self.amount.fraction)
 
+    def apply_value(self, value: TintPresetRef | GlassesSettings) -> None:
+        """Restore settings represented by this card's integral percentage controls."""
+        with QSignalBlocker(self):
+            if isinstance(value, GlassesSettings):
+                self.selection.setCurrentIndex(self.selection.findData(value.preset_id))
+                self.amount.slider.setValue(round(value.opacity * 100))
+                self.scale.slider.setValue(round(value.scale * 100))
+            else:
+                self.selection.setCurrentIndex(self.selection.findData(value.identifier))
+                self.amount.slider.setValue(round(value.intensity * 100))
+            self.enabled.setChecked(True)
+
 
 class SkinCard(ControlCard):
     def __init__(self) -> None:

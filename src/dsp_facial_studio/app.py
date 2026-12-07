@@ -37,6 +37,8 @@ from dsp_facial_studio.vision.inspector import (
 )
 
 if TYPE_CHECKING:
+    from dsp_facial_studio.camera import CameraSettings, FrameSource
+    from dsp_facial_studio.live_session import LiveSession
     from dsp_facial_studio.still_session import StillImageSession
 
 FilterMode = Literal["gaussian", "high_pass", "high_boost"]
@@ -174,6 +176,8 @@ def create_main_window(
     enable_onnx: bool = False,
     initial_still_path: Path | None = None,
     still_session_factory: Callable[[], StillImageSession] | None = None,
+    live_source_factory: Callable[[CameraSettings], FrameSource] | None = None,
+    live_session_factory: Callable[..., LiveSession] | None = None,
 ):
     """Build the shared desktop window while retaining the existing scientific workspaces."""
     import pyqtgraph as pg
@@ -185,6 +189,7 @@ def create_main_window(
         QLabel,
         QLineEdit,
         QMainWindow,
+        QMessageBox,
         QPlainTextEdit,
         QPushButton,
         QSlider,
@@ -193,12 +198,13 @@ def create_main_window(
         QWidget,
     )
 
+    from dsp_facial_studio.live_session import LiveSession
+    from dsp_facial_studio.live_workspace import LiveWorkspace
     from dsp_facial_studio.studio_science import ScienceLane, ScienceRequest
     from dsp_facial_studio.studio_theme import (
         STUDIO_STYLE,
         StudioCheckBox,
         configure_offscreen_fonts,
-        live_placeholder,
     )
     from dsp_facial_studio.studio_workspace import StillStudio
 
@@ -233,6 +239,7 @@ def create_main_window(
             self._dsp_lane.stopped.connect(self.close)
             self._inspector_lane.stopped.connect(self.close)
             self._closing = False
+            self._snapshot_in_progress = False
             self._last_inspection: InspectionResult | None = None
             self._science_views = {}
             self._science_dirty = set()
@@ -251,8 +258,11 @@ def create_main_window(
                 default_sample_path(), enable_onnx=enable_onnx, make_session=still_session_factory
             )
             self.still.shutdown_finished.connect(self.close)
+            self.live = LiveWorkspace(live_source_factory, live_session_factory or LiveSession)
+            self.live.snapshot_requested.connect(self._capture_live_snapshot)
+            self.live.shutdown_finished.connect(self.close)
             self.tabs.addTab(self.still, "Still Studio")
-            self.tabs.addTab(live_placeholder(), "Live Try-On")
+            self.tabs.addTab(self.live, "Live Try-On")
             self._build_dsp_tab()
             self._build_inspector_tab()
             self.tabs.currentChanged.connect(self._activate_workspace)
@@ -269,11 +279,46 @@ def create_main_window(
             if self._closing:
                 return
             tab = self.tabs.currentWidget()
+            self.live.activate(tab is self.live)
             if tab is self._dsp_tab and not self._dsp_request_id:
                 self._refresh_dsp()
             elif tab is self._inspector_tab and not self._inspect_request_id:
                 self.run_inspection_async()
             self._schedule_science_fit()
+
+        def _capture_live_snapshot(self) -> None:
+            if self._closing or self._snapshot_in_progress:
+                return
+            context = self.live.snapshot_context()
+            if context is None:
+                return
+            original_still = self.still.source_revision
+            self._snapshot_in_progress = True
+            try:
+                if self.still.has_edits:
+                    choice = QMessageBox.question(
+                        self,
+                        "Replace Still Studio image?",
+                        "Replace the current Still Studio image and its edits with this capture?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No,
+                    )
+                    if choice != QMessageBox.StandardButton.Yes:
+                        return
+                if self._closing or self.still.source_revision != original_still:
+                    return
+                snapshot = self.live.take_snapshot(context)
+                if snapshot is None:
+                    return
+                if self.still.load_snapshot(snapshot.rgb, snapshot.lipstick, snapshot.glasses):
+                    self.live.stop()
+                    self.tabs.setCurrentWidget(self.still)
+                else:
+                    self.live.frame_status.setText(
+                        "Still Studio is exporting. Try capture again afterward."
+                    )
+            finally:
+                self._snapshot_in_progress = False
 
         def _update_workspace_titles(self) -> None:
             index = self.tabs.indexOf(self._inspector_tab)
@@ -742,10 +787,11 @@ def create_main_window(
 
         def closeEvent(self, event) -> None:  # noqa: N802
             self._closing = True
+            live_stopped = self.live.shutdown()
             still_stopped = self.still.shutdown()
             dsp_stopped = self._dsp_lane.shutdown()
             inspector_stopped = self._inspector_lane.shutdown()
-            if not all((still_stopped, dsp_stopped, inspector_stopped)):
+            if not all((live_stopped, still_stopped, dsp_stopped, inspector_stopped)):
                 event.ignore()
                 self.setEnabled(False)
                 if not inspector_stopped:
