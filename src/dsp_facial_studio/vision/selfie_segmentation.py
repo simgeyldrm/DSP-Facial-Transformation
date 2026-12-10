@@ -356,6 +356,10 @@ class HybridHairSegmentationProvider(ClassicalSegmentationProvider):
         rgb, probs = self._predict(image, geometry)
         return refine_hair(rgb, probs, geometry.bbox)
 
+    @property
+    def execution(self):
+        return self._model.execution if self._model is not None else None
+
     def _predict(self, image, geometry):
         if image.shape[:2] != geometry.image_shape:
             raise ValueError("Image and geometry dimensions differ.")
