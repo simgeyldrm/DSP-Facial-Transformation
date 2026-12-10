@@ -127,6 +127,7 @@ def create_main_window(
     enable_onnx: bool = False,
     hybrid_quality: bool = False,
     compute: ComputeConfig = DEFAULT_COMPUTE,
+    eyewear_backend: str = "cpu",
     initial_still_path: Path | None = None,
     still_session_factory: Callable[[], StillImageSession] | None = None,
     live_source_factory: Callable[[CameraSettings], FrameSource] | None = None,
@@ -153,7 +154,7 @@ def create_main_window(
         QWidget,
     )
 
-    from dsp_facial_studio.live_session import LiveSession
+    from dsp_facial_studio.live_session import LiveRenderer, LiveSession
     from dsp_facial_studio.live_workspace import LiveWorkspace
     from dsp_facial_studio.still_session import StillImageSession
     from dsp_facial_studio.studio_laboratory import LabPlots, frequency_rect
@@ -165,19 +166,32 @@ def create_main_window(
     )
     from dsp_facial_studio.studio_workspace import WORKING_LIMIT, StillStudio
 
+    eyewear_surfaces = []
     if hybrid_quality:
+        from dsp_facial_studio.effects.gl_eyewear import EyewearRenderer, make_surface
         from dsp_facial_studio.live_analysis import hybrid_live_analyzer
 
         enable_onnx = True
+
+        def eyewear_factory():
+            surface = make_surface() if eyewear_backend == "opengl" else None
+            if surface is not None:
+                eyewear_surfaces.append(surface)
+            return partial(EyewearRenderer, surface, requested=eyewear_backend)
+
         still_session_factory = still_session_factory or partial(
             StillImageSession,
             enable_onnx=True,
             hybrid_quality=True,
             max_dimension=WORKING_LIMIT,
             compute=compute,
+            eyewear_factory=eyewear_factory(),
         )
         live_session_factory = live_session_factory or partial(
-            LiveSession, analyzer_factory=partial(hybrid_live_analyzer, compute), motion_robust=True
+            LiveSession,
+            analyzer_factory=partial(hybrid_live_analyzer, compute),
+            renderer_factory=partial(LiveRenderer, eyewear_factory=eyewear_factory()),
+            motion_robust=True,
         )
 
     elif still_session_factory is None and compute != ComputeConfig():
@@ -260,6 +274,7 @@ def create_main_window(
                 named_source_factory=live_named_source_factory,
                 requested_geometry="onnx_landmarker" if hybrid_quality else "classical_haar",
                 requested_compute=compute.mode,
+                requested_eyewear=eyewear_backend if hybrid_quality else "cpu",
             )
             self.live.snapshot_requested.connect(self._capture_live_snapshot)
             self.live.shutdown_finished.connect(self.close)
@@ -1126,6 +1141,9 @@ def create_main_window(
                 if not dsp_stopped:
                     self.metrics_label.setText("Finishing the current filter before closing…")
                 return
+            for surface in eyewear_surfaces:
+                surface.destroy()
+            eyewear_surfaces.clear()
             super().closeEvent(event)
 
     return StudioMainWindow()
@@ -1164,6 +1182,12 @@ def main(argv: list[str] | None = None) -> int:
         default="cpu",
         help="ONNX compute mode. Active providers and fallbacks appear on stderr.",
     )
+    parser.add_argument(
+        "--eyewear",
+        choices=("opengl", "cpu"),
+        default="opengl",
+        help="Hybrid eyewear renderer. OpenGL falls back to the procedural CPU path.",
+    )
     args = parser.parse_args(argv)
 
     if args.headless:
@@ -1191,6 +1215,7 @@ def main(argv: list[str] | None = None) -> int:
         enable_onnx=args.enable_onnx,
         hybrid_quality=args.hybrid_quality,
         compute=ComputeConfig(args.compute, report=True),
+        eyewear_backend=args.eyewear,
         initial_still_path=args.image,
     )
     window.show()

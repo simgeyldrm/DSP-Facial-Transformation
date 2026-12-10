@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -70,6 +70,7 @@ class HeadPose:
     yaw_deg: float
     pitch_deg: float
     roll_deg: float
+    eyewear_fit: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
 
     def project(
         self, points: np.ndarray, screen_transform: np.ndarray | None = None
@@ -148,4 +149,25 @@ def fit_geometry_pose(
     if geometry.provider_name != "onnx_landmarker" or dense is None or len(dense) != 478:
         return None, "Glasses pose needs the 478-point ONNX facial geometry."
     observations = dense[list(POSE_IDS), :2] if points is None else points
-    return solve_head_pose(observations, geometry.image_shape, geometry.confidence)
+    pose, warning = solve_head_pose(observations, geometry.image_shape, geometry.confidence)
+    if pose is None:
+        return None, warning
+    width_ratio = 1.0
+    if points is None:
+        arches = (127, 356)
+        observed = dense[list(arches), :2]
+        predicted, _ = pose.project(np.array([reference_point(i) for i in arches]))
+        if np.isfinite(observed).all():
+            span = max(1.0, np.linalg.norm(predicted[1] - predicted[0]))
+            width_ratio = float(
+                np.clip(np.linalg.norm(observed[1] - observed[0]) / span, 0.80, 1.20)
+            )
+    anchor = reference_point(BRIDGE_ID)
+    bridge, down = pose.project(np.array((anchor, anchor + (0, 1, 0))))[0]
+    vertical = down - bridge
+    residual = observations[POSE_IDS.index(BRIDGE_ID)] - bridge
+    shift = float(
+        np.clip(np.dot(residual, vertical) / max(1, np.dot(vertical, vertical)), -0.33, 0.33)
+    )
+    fit = (1 + 0.55 * (width_ratio - 1), 3.0 * (width_ratio - 1), shift, 0.0)
+    return replace(pose, eyewear_fit=fit), warning

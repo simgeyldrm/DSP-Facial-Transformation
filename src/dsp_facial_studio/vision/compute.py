@@ -54,6 +54,7 @@ class ExecutionSummary:
     renderers: tuple[str, ...] = ()
     inference: tuple[InferenceStatus, ...] = ()
     reasons: tuple[str, ...] = ()
+    eyewear_requested: str | None = None
 
 
 class ModelSession:

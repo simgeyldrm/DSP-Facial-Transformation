@@ -77,10 +77,12 @@ class LiveWorkspace(QWidget):
         named_source_factory: Callable[[bytes, CameraSettings], PushFrameSource] | None = None,
         requested_geometry: str = "classical_haar",
         requested_compute: str = "cpu",
+        requested_eyewear: str = "cpu",
     ) -> None:
         super().__init__()
         self._requested_geometry = requested_geometry
         self._requested_compute = requested_compute
+        self._requested_eyewear = requested_eyewear
         self._source_factory = source_factory or self._camera_source
         self._named_source_factory = named_source_factory
         if source_factory is None and named_source_factory is None:
@@ -408,6 +410,7 @@ class LiveWorkspace(QWidget):
                 result.renderers,
                 (result.inference,) if result.inference else (),
                 result.warnings,
+                self._requested_eyewear,
             ),
         )
         self._refresh_controls()

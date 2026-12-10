@@ -155,8 +155,14 @@ class LiveStats:
 class LiveRenderer:
     """One render worker; retains only a shared zero mask for the active raster size."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, eyewear_factory=None) -> None:
         self._zero = np.empty((0, 0), np.float32)
+        self._eyewear = eyewear_factory() if eyewear_factory is not None else None
+        self.eyewear_renderer = None
+
+    def close(self):
+        if self._eyewear is not None:
+            self._eyewear.close()
 
     def render(
         self, frame: LiveFrame, recipe: LiveRecipe, projection: ProjectedAnalysis | None
@@ -164,6 +170,7 @@ class LiveRenderer:
         image = frame.rgb
         support = np.zeros(image.shape[:2], dtype=bool)
         warnings, applied = [], []
+        self.eyewear_renderer = None
         if projection is not None and projection.valid:
             if recipe.needs_lips:
                 if projection.lips is None:
@@ -184,16 +191,18 @@ class LiveRenderer:
                 if projection.pose_warning:
                     warnings.append(projection.pose_warning)
                 else:
-                    fitted = (
-                        render_pose_glasses(
+                    if projection.glasses_pose is not None:
+                        render_pose = self._eyewear.render if self._eyewear else render_pose_glasses
+                        fitted = render_pose(
                             image,
                             projection.glasses_pose,
                             recipe.glasses,
                             screen_transform=projection.transform,
                         )
-                        if projection.glasses_pose is not None
-                        else render_glasses(image, projection.eyes, recipe.glasses)
-                    )
+                        self.eyewear_renderer = fitted.renderer or "Pose-aware glasses (CPU)"
+                    else:
+                        fitted = render_glasses(image, projection.eyes, recipe.glasses)
+                        self.eyewear_renderer = "Planar glasses"
                     if fitted.warning:
                         warnings.append(fitted.warning)
                     if fitted.fit is not None:
@@ -589,6 +598,7 @@ class LiveSession:
             return run.analysis
 
     def _render(self, run: _Run) -> None:
+        renderer = None
         try:
             renderer = self._renderer_factory()
             motion = HybridMotionTracker() if self._motion_robust else None
@@ -628,9 +638,12 @@ class LiveSession:
                 renderers = ("Lipstick DSP",) if "lipstick" in applied else ()
                 if "glasses" in applied:
                     renderers += (
-                        "Pose-aware glasses"
-                        if projection.glasses_pose is not None
-                        else "Planar glasses",
+                        getattr(renderer, "eyewear_renderer", None)
+                        or (
+                            "Pose-aware glasses (CPU)"
+                            if projection.glasses_pose
+                            else "Planar glasses"
+                        ),
                     )
                 end = perf_counter_ns()
                 state = _frame_state(recipe, key, frame, projection)
@@ -687,6 +700,12 @@ class LiveSession:
                     self._changed.notify_all()
         except Exception as exc:
             self._failure(run, LiveState.WORKER_FAILURE, exc)
+        finally:
+            if close := getattr(renderer, "close", None):
+                try:
+                    close()
+                except Exception as exc:
+                    self._failure(run, LiveState.WORKER_FAILURE, exc)
 
 
 def _selected_face_changed(before: KeyframeAnalysis | None, after: KeyframeAnalysis | None) -> bool:

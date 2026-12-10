@@ -69,6 +69,7 @@ class GlassesResult:
     alpha: np.ndarray
     fit: GlassesFit | None
     warning: str | None = None
+    renderer: str | None = None
 
 
 def _fit(

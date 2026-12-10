@@ -85,6 +85,7 @@ class StillImageSession:
         hybrid_quality: bool = False,
         max_dimension: int | None = None,
         cache_budget_bytes: int = DEFAULT_CACHE_BYTES,
+        eyewear_factory=None,
     ) -> None:
         if max_dimension is not None and (type(max_dimension) is not int or max_dimension < 1):
             raise ValueError("max_dimension must be a positive integer or None.")
@@ -97,6 +98,7 @@ class StillImageSession:
         self._enable_onnx = enable_onnx
         self._compute = compute
         self._hybrid_quality = hybrid_quality
+        self._eyewear = eyewear_factory() if eyewear_factory is not None else None
         self._max_dimension = max_dimension
         self._budget = cache_budget_bytes
         self._providers: dict[str, GeometryProvider] = {}
@@ -154,10 +156,14 @@ class StillImageSession:
         self._detected = self._segmented = self._override_masks = False
         self._detail_segmented = False
         self._mask_metadata = {}
+        self._eyewear_hair_checked = False
+        self._eyewear_hair_status = None
+        self._eyewear_hair_warning = None
         self._provider_used: str | None = None
         self._warnings: tuple[str, ...] = ()
         if self._composer is not None:
             self._composer.set_analysis(None, None)
+            self._composer.set_eyewear_matte(None)
 
     def load(self, path: str | Path) -> tuple[int, int]:
         self._ensure_open()
@@ -180,6 +186,7 @@ class StillImageSession:
             natural_hair=self._hybrid_quality,
             multiscale_hair=self._hybrid_quality,
             pose_glasses=self._hybrid_quality,
+            pose_renderer=self._eyewear.render if self._eyewear else None,
         )
         if self._image is not None:
             # Manual coordinates belong to the previous subject, even when the
@@ -336,6 +343,16 @@ class StillImageSession:
             )
         if needs_face:
             timings.update(self.prepare_geometry())
+        if self._uses_eyewear_hair(recipe) and not self._eyewear_hair_checked:
+            self._eyewear_hair_checked = True
+            start = perf_counter_ns()
+            try:
+                hair_occlusion = self._segmenter.hair_coverage(image, self._face)
+                composer.set_eyewear_matte(hair_occlusion.alpha)
+                self._eyewear_hair_status = self._segmenter.execution
+            except _PROVIDER_ERRORS as exc:
+                self._eyewear_hair_warning = f"Using appearance-based eyewear occlusion. {exc}"
+            timings["eyewear_source_matte"] = (perf_counter_ns() - start) / 1e6
         hair = recipe.tint("hair_tint")
         needs_detail = (
             bool(hair and hair.intensity)
@@ -363,6 +380,18 @@ class StillImageSession:
             timings["source_segmentation"] = (perf_counter_ns() - start) / 1e6
         return timings
 
+    def _uses_eyewear_hair(self, recipe: EffectRecipe) -> bool:
+        return bool(
+            self._eyewear
+            and self._eyewear.requested == "opengl"
+            and self._eyewear.surface is not None
+            and self._eyewear.failure is None
+            and recipe.glasses
+            and recipe.glasses.opacity
+            and not recipe.active_geometry
+            and self._provider_used == "onnx_landmarker"
+        )
+
     def execution_summary(
         self, recipe: EffectRecipe, result: RenderResult, *, inspect: bool = False
     ) -> ExecutionSummary:
@@ -382,6 +411,11 @@ class StillImageSession:
         inference = ((geom_execution,) if geom_execution else ()) + (
             metadata.get("model_execution", ()) if not skin_only else ()
         )
+        if "Asset OpenGL glasses" in result.renderers and self._eyewear_hair_status:
+            segmentation = (
+                f"{segmentation} + 256 eyewear matte" if segmentation else "SelfieMulticlass 256"
+            )
+            inference = tuple(dict.fromkeys((*inference, self._eyewear_hair_status)))
         reasons = tuple(dict.fromkeys((*self._warnings, *result.warnings))) if analyzed else ()
         return ExecutionSummary(
             self._compute.mode,
@@ -391,6 +425,7 @@ class StillImageSession:
             result.renderers,
             inference,
             reasons,
+            self._eyewear.requested if self._eyewear else "cpu",
         )
 
     def render(self, recipe: EffectRecipe, *, use_cache: bool = True) -> RenderResult:
@@ -404,6 +439,8 @@ class StillImageSession:
         warnings = self._warnings if recipe.needs_geometry else ()
         if recipe.needs_masks and (fallback := self._mask_metadata.get("segmentation_fallback")):
             warnings = (*warnings, fallback)
+        if self._uses_eyewear_hair(recipe) and self._eyewear_hair_warning:
+            warnings = (*warnings, self._eyewear_hair_warning)
         return replace(result, timings_ms=timings, warnings=(*warnings, *result.warnings))
 
     def reset(self) -> RenderResult:
@@ -539,3 +576,5 @@ class StillImageSession:
             provider.close()
         if isinstance(self._segmenter, HybridHairSegmentationProvider):
             self._segmenter.close()
+        if self._eyewear is not None:
+            self._eyewear.close()

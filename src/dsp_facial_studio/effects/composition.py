@@ -292,6 +292,7 @@ class EffectComposer:
         natural_hair: bool = False,
         multiscale_hair: bool = False,
         pose_glasses: bool = False,
+        pose_renderer=None,
     ) -> None:
         if not isinstance(image, np.ndarray) or image.dtype != np.float32:
             raise TypeError("Expected RGB float32.")
@@ -309,6 +310,8 @@ class EffectComposer:
             self._hair_renderer = render_hair_tint
             self._hair_label = "Fixed-luminance hair DSP"
         self._pose_glasses = pose_glasses
+        self._pose_renderer = pose_renderer
+        self._eyewear_matte: np.ndarray | None = None
         self.set_analysis(geometry, masks)
 
     @property
@@ -317,6 +320,17 @@ class EffectComposer:
 
     def clear_cache(self) -> None:
         self._cache.retain()
+
+    def set_eyewear_matte(self, matte: np.ndarray | None) -> None:
+        if matte is None and self._eyewear_matte is None:
+            return
+        if matte is not None:
+            if matte.shape != self._source.shape[:2]:
+                raise ValueError("Eyewear matte and source dimensions must match.")
+            matte = matte.copy()
+            matte.setflags(write=False)
+        self._eyewear_matte = matte
+        self.clear_cache()
 
     def source_image(self) -> np.ndarray:
         return self._source.copy()
@@ -510,7 +524,11 @@ class EffectComposer:
             return fit_geometry_pose(geometry, points)
 
         pose, warning = run.stage("glasses_pose", effects, prepare_pose)
-        result = render_pose_glasses(image, pose, settings)
+        if self._pose_renderer is None:
+            result = render_pose_glasses(image, pose, settings)
+        else:
+            matte = self._eyewear_matte if warp is None else None
+            result = self._pose_renderer(image, pose, settings, hair_alpha=matte)
         return replace(result, warning=warning) if warning else result
 
     @property
@@ -546,7 +564,12 @@ class EffectComposer:
                 "glasses",
                 (base_key, recipe.glasses),
                 lambda: self._glasses(
-                    frame.image, anchors, recipe.glasses, plan.warp, run, effects
+                    frame.image,
+                    anchors,
+                    recipe.glasses,
+                    plan.warp,
+                    run,
+                    effects,
                 ),
             )
             warnings = (*frame.warnings, glasses.warning) if glasses.warning else frame.warnings
@@ -554,7 +577,8 @@ class EffectComposer:
             fit = glasses.fit
             if fit is not None:
                 renderers.append(
-                    "Pose-aware glasses" if self._uses_pose_glasses else "Planar glasses"
+                    glasses.renderer
+                    or ("Pose-aware glasses (CPU)" if self._uses_pose_glasses else "Planar glasses")
                 )
                 if self._pose_glasses and not self._uses_pose_glasses:
                     frame = replace(

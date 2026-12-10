@@ -72,6 +72,8 @@ def show_execution(label: QLabel, summary: ExecutionSummary | None) -> None:
     geometry = PROVIDER_LABELS.get(summary.geometry, summary.geometry) or "—"
     requested_geometry = PROVIDER_LABELS.get(summary.geometry_requested, summary.geometry_requested)
     selection = f"Requested {requested_geometry} / {summary.compute_requested.upper()}"
+    if summary.eyewear_requested:
+        selection += f" · Eyewear {summary.eyewear_requested.upper()}"
     backends = tuple(dict.fromkeys(item.primary for item in summary.inference))
     actual = f"Actual {geometry} / {' + '.join(backends) if backends else 'CPU DSP'}"
     details = (summary.segmentation or "Masks —", *summary.renderers)
