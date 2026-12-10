@@ -32,6 +32,7 @@ from dsp_facial_studio.live_analysis import (
     TemporalPolicy,
     project_analysis,
 )
+from dsp_facial_studio.live_tracking import HybridMotionTracker, refresh_delay
 from dsp_facial_studio.vision.contracts import CANONICAL_MASK_NAMES, SegmentationMasks
 
 DEFAULT_TEMPORAL_POLICY = TemporalPolicy()
@@ -215,6 +216,7 @@ class _Run:
     capture: LiveFrame | None = None
     analysis_request: tuple[int, LiveFrame, bool] | None = None
     analysis: KeyframeAnalysis | None = None
+    analysis_floor: int = 0
     latest: LiveResult | None = None
     eof: bool = False
     analyzing: bool = False
@@ -245,6 +247,7 @@ class LiveSession:
         temporal_policy: TemporalPolicy = DEFAULT_TEMPORAL_POLICY,
         analyzer_factory: Callable[[], LiveAnalyzer] = LiveAnalyzer,
         renderer_factory: Callable[[], LiveRenderer] = LiveRenderer,
+        motion_robust: bool = False,
     ) -> None:
         if type(preview_longest_side) is not int or preview_longest_side < 2:
             raise ValueError("The longest preview side must be an integer of at least 2.")
@@ -252,6 +255,7 @@ class LiveSession:
             raise TypeError("Expected a LiveRecipe and TemporalPolicy.")
         self._source_factory, self._analyzer_factory = source_factory, analyzer_factory
         self._renderer_factory = renderer_factory
+        self._motion_robust = motion_robust
         self._limit, self._recipe, self._policy = preview_longest_side, recipe, temporal_policy
         self._changed = Condition()
         self._lifecycle = Lock()
@@ -332,6 +336,7 @@ class LiveSession:
         run.invalidated += int(run.capture is not None)
         run.capture = run.analysis_request = run.analysis = run.latest = None
         run.last_attempt_ns = None
+        run.analysis_floor = 0
 
     def _failure(self, run: _Run, state: LiveState, error: Exception) -> None:
         with self._changed:
@@ -493,6 +498,7 @@ class LiveSession:
                     if (
                         run.cancel.is_set()
                         or run.epoch != epoch
+                        or result.sequence < run.analysis_floor
                         or (
                             result.generation,
                             result.sequence,
@@ -527,14 +533,21 @@ class LiveSession:
         key: KeyframeAnalysis | None,
         projection: ProjectedAnalysis | None,
     ) -> None:
-        age = (frame.captured_ns - key.captured_ns) / 1e9 if key else math.inf
-        needs_refresh = (
-            key is None
-            or age >= self._policy.refresh_seconds
-            or not projection.valid
-            or (recipe.needs_lips and key.lips is not None and projection.lips is None)
+        delay = refresh_delay(
+            key,
+            projection,
+            frame.captured_ns,
+            self._policy,
+            needs_lips=recipe.needs_lips,
+            needs_glasses=bool(recipe.glasses and recipe.glasses.opacity),
+            adaptive=self._motion_robust
+            and (
+                key is None
+                or key.geometry is None
+                or key.geometry.provider_name == "onnx_landmarker"
+            ),
         )
-        if not needs_refresh:
+        if delay is None:
             return
         with self._changed:
             if (
@@ -547,16 +560,33 @@ class LiveSession:
             ):
                 return
             if run.last_attempt_ns is not None and (
-                frame.captured_ns - run.last_attempt_ns < self._policy.retry_seconds * 1e9
+                frame.captured_ns - run.last_attempt_ns < delay * 1e9
             ):
                 return
             run.last_attempt_ns = frame.captured_ns
             run.analysis_request = (epoch, frame, recipe.needs_lips)
             self._changed.notify_all()
 
+    def _retire_analysis(self, run: _Run, epoch: int, sequence: int) -> KeyframeAnalysis | None:
+        """Reject pending results from before the first frame of a confirmed loss."""
+        with self._changed:
+            if run.cancel.is_set() or run.epoch != epoch:
+                return None
+            run.analysis_floor = max(run.analysis_floor, sequence)
+            if run.analysis is not None and run.analysis.sequence < sequence:
+                run.analysis = None
+            if run.analysis_request is not None and run.analysis_request[1].sequence < sequence:
+                run.analysis_request = None
+            run.latest = None
+            run.face_revision += 1
+            run.last_attempt_ns = None
+            self._changed.notify_all()
+            return run.analysis
+
     def _render(self, run: _Run) -> None:
         try:
             renderer = self._renderer_factory()
+            motion = HybridMotionTracker() if self._motion_robust else None
             while True:
                 with self._changed:
                     self._changed.wait_for(
@@ -573,9 +603,16 @@ class LiveSession:
                         self._changed.notify_all()
                         return
                     epoch, recipe = run.epoch, self._recipe
+                    revision = (epoch, run.face_revision)
                     key = run.analysis if recipe.active else None
                 start = perf_counter_ns()
-                projection = project_analysis(key, frame, self._policy) if key else None
+                if motion is not None and recipe.active:
+                    decision = motion.update(key, frame, self._policy, revision=revision)
+                    projection = decision.projection
+                    if decision.retire_keyframe:
+                        key = self._retire_analysis(run, epoch, frame.sequence)
+                else:
+                    projection = project_analysis(key, frame, self._policy) if key else None
                 tracked = perf_counter_ns()
                 if recipe.active:
                     self._queue_analysis(run, epoch, frame, recipe, key, projection)

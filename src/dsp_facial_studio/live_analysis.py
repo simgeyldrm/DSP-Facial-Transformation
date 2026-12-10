@@ -93,6 +93,7 @@ class ProjectedAnalysis:
     tracked_features: int = 0
     glasses_pose: HeadPose | None = None
     pose_warning: str | None = None
+    refresh_requested: bool = False
 
     @property
     def valid(self) -> bool:
