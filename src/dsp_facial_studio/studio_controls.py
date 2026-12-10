@@ -31,6 +31,7 @@ from dsp_facial_studio.effects.glasses import GlassesSettings
 from dsp_facial_studio.effects.metrics import CHANGE_THRESHOLD, Metric, QualityMeasurements
 from dsp_facial_studio.studio_theme import StudioCheckBox
 from dsp_facial_studio.studio_worker import GeometryChoice, Point
+from dsp_facial_studio.vision.compute import ExecutionSummary
 from dsp_facial_studio.vision.contracts import CANONICAL_LANDMARK_NAMES, clip_bbox_to_image
 
 PROVIDER_LABELS = {
@@ -59,6 +60,28 @@ def note(text: str) -> QLabel:
     label.setProperty("role", "secondary")
     label.setWordWrap(True)
     return label
+
+
+def show_execution(label: QLabel, summary: ExecutionSummary | None) -> None:
+    """Show the accepted result's provenance and leave complete reasons in its tooltip."""
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    if summary is None:
+        label.clear()
+        label.setToolTip("")
+        return
+    geometry = PROVIDER_LABELS.get(summary.geometry, summary.geometry) or "—"
+    requested_geometry = PROVIDER_LABELS.get(summary.geometry_requested, summary.geometry_requested)
+    selection = f"Requested {requested_geometry} / {summary.compute_requested.upper()}"
+    backends = tuple(dict.fromkeys(item.primary for item in summary.inference))
+    actual = f"Actual {geometry} / {' + '.join(backends) if backends else 'CPU DSP'}"
+    details = (summary.segmentation or "Masks —", *summary.renderers)
+    fallbacks = tuple(item.fallback for item in summary.inference if item.fallback)
+    reasons = tuple(dict.fromkeys((*fallbacks, *summary.reasons)))
+    detail = " · ".join((actual, *details))
+    hint = " · See backend diagnostics" if reasons else ""
+    label.setText(f"{selection}\n{detail}{hint}")
+    models = tuple(f"{item.model}: {', '.join(item.providers)}" for item in summary.inference)
+    label.setToolTip("\n".join((selection, detail, *models, *reasons)))
 
 
 class ValueSlider(QWidget):

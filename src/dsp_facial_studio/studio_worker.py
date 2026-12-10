@@ -14,6 +14,7 @@ from dsp_facial_studio.effects.composition import CacheInfo, EffectRecipe, Rende
 from dsp_facial_studio.effects.metrics import QualityMeasurements
 from dsp_facial_studio.scientific_lab import StillSnapshot
 from dsp_facial_studio.still_session import AnalysisCalls, StillImageSession
+from dsp_facial_studio.vision.compute import ExecutionSummary
 from dsp_facial_studio.vision.contracts import PartLocation
 from dsp_facial_studio.vision.legacy_landmarks import LegacyReference, geometry_reference
 
@@ -86,6 +87,7 @@ class StudioResult:
     parts: tuple[PartLocation, ...] = ()
     measurements: QualityMeasurements | None = None
     scientific_snapshot: StillSnapshot | None = None
+    execution: ExecutionSummary | None = None
 
 
 class StillWorker(QObject):
@@ -236,6 +238,9 @@ class StillWorker(QObject):
                     calls=session.calls,
                     legacy=geometry_reference(geometry) if geometry else None,
                     parts=geometry.parts if geometry else (),
+                    execution=session.execution_summary(
+                        request.recipe, result, inspect=request.inspect
+                    ),
                 )
             )
         except Exception as exc:

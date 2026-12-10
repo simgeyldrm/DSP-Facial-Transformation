@@ -34,7 +34,7 @@ from .expressions import (
     prepare_facial_map,
 )
 from .glasses import EyeAnchors, GlassesFit, GlassesResult, GlassesSettings, render_glasses
-from .hair import render_hair_tint, render_natural_hair_tint
+from .hair import render_hair_tint, render_multiscale_hair_tint, render_natural_hair_tint
 from .makeup import render_blush, render_eyeshadow, render_lipstick
 from .pose_glasses import render_pose_glasses
 from .warp import InverseWarp, UnsafeWarpError, compose_inverse_map, resample_rgb
@@ -168,6 +168,7 @@ class RenderResult:
     cache_hits: tuple[str, ...]
     cache_misses: tuple[str, ...]
     rgb_resampling_calls: int
+    renderers: tuple[str, ...] = ()
 
 
 def _array_bytes(value: object) -> int:
@@ -275,6 +276,7 @@ class _Final:
     geometry: GeometryDiagnostics | None
     anchors: EyeAnchors | None
     glasses_fit: GlassesFit | None
+    renderers: tuple[str, ...]
 
 
 class EffectComposer:
@@ -288,6 +290,7 @@ class EffectComposer:
         *,
         cache_budget_bytes: int = DEFAULT_CACHE_BYTES,
         natural_hair: bool = False,
+        multiscale_hair: bool = False,
         pose_glasses: bool = False,
     ) -> None:
         if not isinstance(image, np.ndarray) or image.dtype != np.float32:
@@ -296,7 +299,15 @@ class EffectComposer:
         self._source = image.copy(order="C")
         self._source.setflags(write=False)
         self._cache = _StageCache(cache_budget_bytes)
-        self._hair_renderer = render_natural_hair_tint if natural_hair else render_hair_tint
+        if multiscale_hair:
+            self._hair_renderer = render_multiscale_hair_tint
+            self._hair_label = "Multiscale hair DSP"
+        elif natural_hair:
+            self._hair_renderer = render_natural_hair_tint
+            self._hair_label = "Natural hair DSP"
+        else:
+            self._hair_renderer = render_hair_tint
+            self._hair_label = "Fixed-luminance hair DSP"
         self._pose_glasses = pose_glasses
         self.set_analysis(geometry, masks)
 
@@ -484,12 +495,9 @@ class EffectComposer:
         effects: tuple[GeometryCommand, ...],
     ) -> GlassesResult:
         geometry = self._geometry
-        if (
-            not self._pose_glasses
-            or geometry is None
-            or geometry.provider_name != "onnx_landmarker"
-        ):
+        if not self._uses_pose_glasses:
             return render_glasses(image, anchors, settings)
+        assert geometry is not None
 
         def prepare_pose() -> tuple[HeadPose | None, str | None]:
             points = None
@@ -504,6 +512,14 @@ class EffectComposer:
         pose, warning = run.stage("glasses_pose", effects, prepare_pose)
         result = render_pose_glasses(image, pose, settings)
         return replace(result, warning=warning) if warning else result
+
+    @property
+    def _uses_pose_glasses(self) -> bool:
+        return (
+            self._pose_glasses
+            and self._geometry is not None
+            and self._geometry.provider_name == "onnx_landmarker"
+        )
 
     def _finish(self, run: _RenderRun, recipe: EffectRecipe) -> _Final:
         effects = recipe.active_geometry
@@ -521,6 +537,10 @@ class EffectComposer:
         if warning:
             frame = replace(frame, warnings=(*frame.warnings, warning))
         fit = None
+        renderers = []
+        hair = recipe.tint("hair_tint")
+        if hair and hair.intensity and self._masks is not None:
+            renderers.append(self._hair_label)
         if recipe.glasses is not None and recipe.glasses.opacity:
             glasses = run.stage(
                 "glasses",
@@ -532,8 +552,22 @@ class EffectComposer:
             warnings = (*frame.warnings, glasses.warning) if glasses.warning else frame.warnings
             frame = _Frame(glasses.image, frame.support | (glasses.alpha > 0), warnings)
             fit = glasses.fit
+            if fit is not None:
+                renderers.append(
+                    "Pose-aware glasses" if self._uses_pose_glasses else "Planar glasses"
+                )
+                if self._pose_glasses and not self._uses_pose_glasses:
+                    frame = replace(
+                        frame,
+                        warnings=(
+                            *frame.warnings,
+                            "Pose-aware glasses require ONNX landmarks. Using planar glasses.",
+                        ),
+                    )
         changed = np.any(frame.image != self._source, axis=2)
-        return _Final(frame, changed, plan.geometry, anchors, fit)
+        if changed.any() and not renderers:
+            renderers.append("Classical DSP")
+        return _Final(frame, changed, plan.geometry, anchors, fit, tuple(renderers))
 
     def render(self, recipe: EffectRecipe, *, use_cache: bool = True) -> RenderResult:
         if not isinstance(recipe, EffectRecipe):
@@ -558,4 +592,5 @@ class EffectComposer:
             tuple(run.hits),
             tuple(run.misses),
             run.rgb_calls,
+            result.renderers,
         )

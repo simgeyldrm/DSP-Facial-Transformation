@@ -35,7 +35,7 @@ from dsp_facial_studio.vision import (
     ManualGeometryProvider,
     OnnxFaceLandmarkerProvider,
 )
-from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig
+from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig, ExecutionSummary
 from dsp_facial_studio.vision.contracts import (
     CANONICAL_LANDMARK_NAMES,
     FaceGeometry,
@@ -152,6 +152,8 @@ class StillImageSession:
     def _invalidate_analysis(self) -> None:
         self._face: FaceGeometry | None = None
         self._detected = self._segmented = self._override_masks = False
+        self._detail_segmented = False
+        self._mask_metadata = {}
         self._provider_used: str | None = None
         self._warnings: tuple[str, ...] = ()
         if self._composer is not None:
@@ -176,6 +178,7 @@ class StillImageSession:
             working,
             cache_budget_bytes=self._budget,
             natural_hair=self._hybrid_quality,
+            multiscale_hair=self._hybrid_quality,
             pose_glasses=self._hybrid_quality,
         )
         if self._image is not None:
@@ -243,7 +246,8 @@ class StillImageSession:
         _, composer = self._require_image()
         composer.set_masks(masks)
         self._override_masks = self._segmented = masks is not None
-        self._warnings = tuple(w for w in self._warnings if not w.startswith("Segmentation:"))
+        self._detail_segmented = False
+        self._mask_metadata = {"provider_name": "Manual masks"} if masks is not None else {}
 
     def clear_cache(self) -> None:
         if self._composer is not None:
@@ -332,19 +336,62 @@ class StillImageSession:
             )
         if needs_face:
             timings.update(self.prepare_geometry())
-        if recipe.needs_masks and self._face is not None and not self._segmented:
+        hair = recipe.tint("hair_tint")
+        needs_detail = (
+            bool(hair and hair.intensity)
+            and isinstance(self._segmenter, HybridHairSegmentationProvider)
+            and not self._override_masks
+        )
+        if (
+            recipe.needs_masks
+            and self._face is not None
+            and (not self._segmented or (needs_detail and not self._detail_segmented))
+        ):
             start = perf_counter_ns()
             self._segmentation_calls += 1
             try:
-                masks = self._segmenter.segment(image, self._face)
+                if needs_detail:
+                    masks = self._segmenter.segment_advanced(image, self._face)
+                else:
+                    masks = self._segmenter.segment(image, self._face)
                 composer.set_masks(masks)
-                if fallback := masks.metadata.get("segmentation_fallback"):
-                    self._warnings = (*self._warnings, fallback)
+                self._mask_metadata = masks.metadata.copy()
             except _PROVIDER_ERRORS as exc:
-                self._warnings = (*self._warnings, f"Segmentation: {exc}")
+                self._mask_metadata = {"segmentation_fallback": f"Segmentation: {exc}"}
             self._segmented = True
+            self._detail_segmented = needs_detail
             timings["source_segmentation"] = (perf_counter_ns() - start) / 1e6
         return timings
+
+    def execution_summary(
+        self, recipe: EffectRecipe, result: RenderResult, *, inspect: bool = False
+    ) -> ExecutionSummary:
+        analyzed = inspect or recipe.needs_geometry
+        masked = recipe.needs_masks
+        geometry = self._provider_used if analyzed else None
+        metadata = self._mask_metadata if masked else {}
+        geom_execution = getattr(self._providers.get(geometry), "execution", None)
+        skin_only = not (hair := recipe.tint("hair_tint")) or not hair.intensity
+        segmentation = (
+            metadata.get("provider_name")
+            if skin_only or not metadata.get("hair_model")
+            else metadata["hair_model"]
+        )
+        if skin_only and metadata.get("hair_model"):
+            segmentation = "Classical feature masks"
+        inference = ((geom_execution,) if geom_execution else ()) + (
+            metadata.get("model_execution", ()) if not skin_only else ()
+        )
+        reasons = tuple(dict.fromkeys((*self._warnings, *result.warnings))) if analyzed else ()
+        return ExecutionSummary(
+            self._compute.mode,
+            self._settings.name,
+            geometry,
+            segmentation,
+            result.renderers,
+            inference,
+            reasons,
+        )
 
     def render(self, recipe: EffectRecipe, *, use_cache: bool = True) -> RenderResult:
         start = perf_counter_ns()
@@ -355,6 +402,8 @@ class StillImageSession:
         timings.update(result.timings_ms)
         timings["session_total"] = (perf_counter_ns() - start) / 1e6
         warnings = self._warnings if recipe.needs_geometry else ()
+        if recipe.needs_masks and (fallback := self._mask_metadata.get("segmentation_fallback")):
+            warnings = (*warnings, fallback)
         return replace(result, timings_ms=timings, warnings=(*warnings, *result.warnings))
 
     def reset(self) -> RenderResult:

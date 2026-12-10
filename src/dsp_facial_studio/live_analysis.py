@@ -18,7 +18,7 @@ from dsp_facial_studio.vision import (
     ClassicalSegmentationProvider,
     OnnxFaceLandmarkerProvider,
 )
-from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig
+from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig, InferenceStatus
 from dsp_facial_studio.vision.contracts import FaceGeometry, GeometryProvider, mask_support_slices
 from dsp_facial_studio.vision.head_pose import HeadPose, fit_geometry_pose
 from dsp_facial_studio.vision.model_registry import ModelIntegrityError
@@ -82,6 +82,7 @@ class KeyframeAnalysis:
     geometry_warning: str | None = None
     glasses_pose: HeadPose | None = None
     pose_warning: str | None = None
+    inference: InferenceStatus | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -212,6 +213,7 @@ class LiveAnalyzer:
             geometry_warning=self._fallback_warning,
             glasses_pose=pose,
             pose_warning=pose_warning,
+            inference=getattr(self._provider, "execution", None),
         )
 
     def close(self) -> None:
