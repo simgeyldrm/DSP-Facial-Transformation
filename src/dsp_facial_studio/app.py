@@ -26,6 +26,7 @@ from dsp_facial_studio.scientific_lab import (
     export_lab,
     filter_diagnostics,
 )
+from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig
 from dsp_facial_studio.vision.inspector import (
     GeometryInspectorEngine,
     InspectionResult,
@@ -125,6 +126,7 @@ def create_main_window(
     *,
     enable_onnx: bool = False,
     hybrid_quality: bool = False,
+    compute: ComputeConfig = DEFAULT_COMPUTE,
     initial_still_path: Path | None = None,
     still_session_factory: Callable[[], StillImageSession] | None = None,
     live_source_factory: Callable[[CameraSettings], FrameSource] | None = None,
@@ -153,6 +155,7 @@ def create_main_window(
 
     from dsp_facial_studio.live_session import LiveSession
     from dsp_facial_studio.live_workspace import LiveWorkspace
+    from dsp_facial_studio.still_session import StillImageSession
     from dsp_facial_studio.studio_laboratory import LabPlots, frequency_rect
     from dsp_facial_studio.studio_science import ScienceLane, ScienceRequest
     from dsp_facial_studio.studio_theme import (
@@ -164,14 +167,22 @@ def create_main_window(
 
     if hybrid_quality:
         from dsp_facial_studio.live_analysis import hybrid_live_analyzer
-        from dsp_facial_studio.still_session import StillImageSession
 
         enable_onnx = True
         still_session_factory = still_session_factory or partial(
-            StillImageSession, enable_onnx=True, hybrid_quality=True, max_dimension=WORKING_LIMIT
+            StillImageSession,
+            enable_onnx=True,
+            hybrid_quality=True,
+            max_dimension=WORKING_LIMIT,
+            compute=compute,
         )
         live_session_factory = live_session_factory or partial(
-            LiveSession, analyzer_factory=hybrid_live_analyzer, motion_robust=True
+            LiveSession, analyzer_factory=partial(hybrid_live_analyzer, compute), motion_robust=True
+        )
+
+    elif still_session_factory is None and compute != ComputeConfig():
+        still_session_factory = partial(
+            StillImageSession, enable_onnx=enable_onnx, max_dimension=WORKING_LIMIT, compute=compute
         )
 
     configure_offscreen_fonts()
@@ -209,7 +220,9 @@ def create_main_window(
             self._overlay_revision = 0
             self._dsp_lane = ScienceLane(self, VerticalSliceEngine, engine)
             self._inspector_lane = ScienceLane(
-                self, partial(GeometryInspectorEngine, enable_onnx=enable_onnx), inspector_engine
+                self,
+                partial(GeometryInspectorEngine, enable_onnx=enable_onnx, compute=compute),
+                inspector_engine,
             )
             self._dsp_lane.completed.connect(self._dsp_completed)
             self._inspector_lane.completed.connect(self._on_inspection_completed)
@@ -1143,6 +1156,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Opt into experimental CPU hair quality, ONNX geometry and pose-aware glasses.",
     )
+    parser.add_argument(
+        "--compute",
+        choices=("auto", "cpu", "cuda"),
+        default="cpu",
+        help="ONNX compute mode. Active providers and fallbacks appear on stderr.",
+    )
     args = parser.parse_args(argv)
 
     if args.headless:
@@ -1169,6 +1188,7 @@ def main(argv: list[str] | None = None) -> int:
     window = create_main_window(
         enable_onnx=args.enable_onnx,
         hybrid_quality=args.hybrid_quality,
+        compute=ComputeConfig(args.compute, report=True),
         initial_still_path=args.image,
     )
     window.show()

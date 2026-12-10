@@ -19,6 +19,7 @@ import numpy as np
 
 from dsp_facial_studio.core.image_io import validate_image
 from dsp_facial_studio.vision.classical import select_primary_bbox
+from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig, ModelSession
 from dsp_facial_studio.vision.contracts import (
     BoundingBoxOutsideImageError,
     FaceGeometry,
@@ -233,7 +234,7 @@ def _warp_square_roi(
 
 
 class OnnxFaceLandmarkerProvider(GeometryProvider):
-    """Persistent CNN YuNet detector + ONNX 478-point Face Landmarker (CPU-only)."""
+    """Persistent CNN YuNet detector + ONNX 478-point Face Landmarker."""
 
     name = "onnx_landmarker"
     is_ml = True
@@ -246,6 +247,7 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
         det_score_threshold: float = 0.6,
         presence_threshold: float = 0.5,
         det_max_dimension: int = 640,
+        compute: ComputeConfig = DEFAULT_COMPUTE,
     ) -> None:
         try:
             import onnxruntime as ort
@@ -272,11 +274,9 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
             )
             opts = ort.SessionOptions()
             opts.log_severity_level = 3
-            session = ort.InferenceSession(
-                str(landmarker_path), sess_options=opts, providers=["CPUExecutionProvider"]
-            )
-            inputs = session.get_inputs()
-            outputs = {output.name: output for output in session.get_outputs()}
+            session = ModelSession(landmarker_path, opts, compute)
+            inputs = session.session.get_inputs()
+            outputs = {output.name: output for output in session.session.get_outputs()}
             if (
                 detector is None
                 or len(inputs) != 1
@@ -296,7 +296,7 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
             ) from exc
 
         self._detector: cv2.FaceDetectorYN | None = detector
-        self._session: ort.InferenceSession | None = session
+        self._session: ModelSession | None = session
         self._input_name = inputs[0].name
         self._input_size = 256
 

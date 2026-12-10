@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import partial
 from time import perf_counter_ns
 
 import cv2
@@ -17,6 +18,7 @@ from dsp_facial_studio.vision import (
     ClassicalSegmentationProvider,
     OnnxFaceLandmarkerProvider,
 )
+from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig
 from dsp_facial_studio.vision.contracts import FaceGeometry, GeometryProvider, mask_support_slices
 from dsp_facial_studio.vision.head_pose import HeadPose, fit_geometry_pose
 from dsp_facial_studio.vision.model_registry import ModelIntegrityError
@@ -219,10 +221,10 @@ class LiveAnalyzer:
             provider.close()
 
 
-def hybrid_live_analyzer() -> LiveAnalyzer:
+def hybrid_live_analyzer(compute: ComputeConfig = DEFAULT_COMPUTE) -> LiveAnalyzer:
     """Create the opt-in analyzer for the existing live-session worker lane."""
     return LiveAnalyzer(
-        OnnxFaceLandmarkerProvider,
+        partial(OnnxFaceLandmarkerProvider, **compute.kwargs()),
         fallback_factory=ClassicalHaarGeometryProvider,
         pose_glasses=True,
     )

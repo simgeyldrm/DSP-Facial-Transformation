@@ -35,6 +35,7 @@ from dsp_facial_studio.vision import (
     ManualGeometryProvider,
     OnnxFaceLandmarkerProvider,
 )
+from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig
 from dsp_facial_studio.vision.contracts import (
     CANONICAL_LANDMARK_NAMES,
     FaceGeometry,
@@ -80,6 +81,7 @@ class StillImageSession:
         self,
         *,
         enable_onnx: bool = False,
+        compute: ComputeConfig = DEFAULT_COMPUTE,
         hybrid_quality: bool = False,
         max_dimension: int | None = None,
         cache_budget_bytes: int = DEFAULT_CACHE_BYTES,
@@ -93,12 +95,15 @@ class StillImageSession:
         if type(hybrid_quality) is not bool:
             raise TypeError("hybrid_quality must be a boolean.")
         self._enable_onnx = enable_onnx
+        self._compute = compute
         self._hybrid_quality = hybrid_quality
         self._max_dimension = max_dimension
         self._budget = cache_budget_bytes
         self._providers: dict[str, GeometryProvider] = {}
         self._segmenter = (
-            HybridHairSegmentationProvider() if hybrid_quality else ClassicalSegmentationProvider()
+            HybridHairSegmentationProvider(**compute.kwargs())
+            if hybrid_quality
+            else ClassicalSegmentationProvider()
         )
         self._settings = _ProviderSettings(
             name="onnx_landmarker" if hybrid_quality and enable_onnx else "classical_haar"
@@ -262,7 +267,9 @@ class StillImageSession:
                 elif name == "classical_haar":
                     self._providers[name] = ClassicalHaarGeometryProvider()
                 else:
-                    self._providers[name] = OnnxFaceLandmarkerProvider(allow_download=False)
+                    self._providers[name] = OnnxFaceLandmarkerProvider(
+                        allow_download=False, **self._compute.kwargs()
+                    )
             provider = self._providers[name]
         self._geometry_calls += 1
         return provider.detect(image)
