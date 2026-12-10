@@ -171,7 +171,7 @@ def create_main_window(
             StillImageSession, enable_onnx=True, hybrid_quality=True, max_dimension=WORKING_LIMIT
         )
         live_session_factory = live_session_factory or partial(
-            LiveSession, analyzer_factory=hybrid_live_analyzer
+            LiveSession, analyzer_factory=hybrid_live_analyzer, motion_robust=True
         )
 
     configure_offscreen_fonts()
