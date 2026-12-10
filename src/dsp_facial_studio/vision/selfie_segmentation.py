@@ -1,4 +1,4 @@
-"""CPU-only MediaPipe hair perception with source-space DSP refinement."""
+"""MediaPipe hair perception with source-space DSP refinement."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from dsp_facial_studio.core.image_io import validate_image
+from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig, ModelSession
 from dsp_facial_studio.vision.contracts import FaceGeometry, SegmentationMasks
 from dsp_facial_studio.vision.model_registry import (
     ModelIntegrityError,
@@ -72,7 +73,9 @@ def class_probabilities(logits: np.ndarray) -> np.ndarray:
 class SelfieMulticlass:
     """Own a verified ONNX session on the caller's serialized processing lane."""
 
-    def __init__(self, model_dir: Path | None = None) -> None:
+    def __init__(
+        self, model_dir: Path | None = None, *, compute: ComputeConfig = DEFAULT_COMPUTE
+    ) -> None:
         path = (model_dir or default_model_dir()) / EXPORT.filename
         verify_model_file(path, EXPORT)
         try:
@@ -83,11 +86,9 @@ class SelfieMulticlass:
             options.inter_op_num_threads = 1
             # This validated graph carries a deprecated but supported Resize attribute.
             options.log_severity_level = 3
-            session = ort.InferenceSession(
-                str(path), sess_options=options, providers=["CPUExecutionProvider"]
-            )
-            (input_tensor,) = session.get_inputs()
-            (output_tensor,) = session.get_outputs()
+            session = ModelSession(path, options, compute)
+            (input_tensor,) = session.session.get_inputs()
+            (output_tensor,) = session.session.get_outputs()
             if (
                 tuple(input_tensor.shape) != INPUT_SHAPE
                 or tuple(output_tensor.shape) != OUTPUT_SHAPE
@@ -236,7 +237,10 @@ class HybridHairSegmentationProvider(ClassicalSegmentationProvider):
     name = "selfie_multiclass_256"
     is_ml = True
 
-    def __init__(self, model_dir: Path | None = None) -> None:
+    def __init__(
+        self, model_dir: Path | None = None, *, compute: ComputeConfig = DEFAULT_COMPUTE
+    ) -> None:
+        self._compute = compute
         self._model_dir = model_dir
         self._model: SelfieMulticlass | None = None
         self._failure: str | None = None
@@ -245,7 +249,7 @@ class HybridHairSegmentationProvider(ClassicalSegmentationProvider):
         if image.shape[:2] != geometry.image_shape:
             raise ValueError("Image and geometry dimensions differ.")
         if self._model is None:
-            self._model = SelfieMulticlass(self._model_dir)
+            self._model = SelfieMulticlass(self._model_dir, **self._compute.kwargs())
         rgb = np.repeat(image[:, :, None], 3, axis=2) if image.ndim == 2 else image
         return refine_hair(rgb, class_probabilities(self._model.logits(rgb)), geometry.bbox)
 

@@ -16,6 +16,7 @@ from dsp_facial_studio.vision.classical import (
     ClassicalHaarGeometryProvider,
     ManualGeometryProvider,
 )
+from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig
 from dsp_facial_studio.vision.contracts import (
     CANONICAL_MASK_NAMES,
     FaceGeometry,
@@ -199,12 +200,14 @@ class GeometryInspectorEngine:
         *,
         max_dimension: int = 800,
         enable_onnx: bool = False,
+        compute: ComputeConfig = DEFAULT_COMPUTE,
     ) -> None:
         self.max_dimension = max_dimension
         self._image_lock = Lock()
         self._provider_lock = Lock()
         self._closed = False
         self._enable_onnx = enable_onnx
+        self._compute = compute
         self._image_path: Path | None = None
         self._original: np.ndarray | None = None
         self._providers: dict[str, GeometryProvider] = {
@@ -265,7 +268,9 @@ class GeometryInspectorEngine:
             if provider == "onnx_landmarker" and self._onnx_error is None:
                 try:
                     if provider not in self._providers:
-                        self._providers[provider] = OnnxFaceLandmarkerProvider(allow_download=False)
+                        self._providers[provider] = OnnxFaceLandmarkerProvider(
+                            allow_download=False, **self._compute.kwargs()
+                        )
                     geometry = self._providers[provider].detect(img_rgb, manual_box=manual_box)
                 except (OptionalProviderUnavailableError, ModelIntegrityError, OSError) as exc:
                     self._onnx_error = str(exc)
