@@ -37,6 +37,7 @@ from dsp_facial_studio.studio_controls import (
     GeometryCard,
     QualityCard,
     note,
+    show_execution,
 )
 from dsp_facial_studio.studio_view import ComparisonView
 from dsp_facial_studio.studio_worker import (
@@ -232,6 +233,9 @@ class StillStudio(QWidget):
         footer.addWidget(self.size_label)
         root.addLayout(footer)
         root.addWidget(self.detail_label)
+        self.execution_label = note("")
+        self.execution_label.setAccessibleName("Still processing backend")
+        root.addWidget(self.execution_label)
         self._status("No image loaded", "Open a local image or load the bundled portrait.")
         self._update_controls()
 
@@ -430,6 +434,7 @@ class StillStudio(QWidget):
         self._queue(inspect=True)
 
     def _queue(self, *, inspect: bool = False) -> None:
+        show_execution(self.execution_label, None)
         self._revision += 1
         self._scientific_pending = False
         self.metrics_result = self.metrics_request_ms = None
@@ -574,6 +579,7 @@ class StillStudio(QWidget):
         else:
             state = "Ready"
         self._status(state, detail)
+        show_execution(self.execution_label, result.execution)
         if result.warnings:
             self.detail_label.setText(f"{detail}\n{result.warnings[0]}")
             self.detail_label.setToolTip("\n".join((detail, *result.warnings)))

@@ -33,6 +33,7 @@ from dsp_facial_studio.live_analysis import (
     project_analysis,
 )
 from dsp_facial_studio.live_tracking import HybridMotionTracker, refresh_delay
+from dsp_facial_studio.vision.compute import InferenceStatus
 from dsp_facial_studio.vision.contracts import CANONICAL_MASK_NAMES, SegmentationMasks
 
 DEFAULT_TEMPORAL_POLICY = TemporalPolicy()
@@ -113,6 +114,10 @@ class LiveResult:
     source_shape: tuple[int, int]
     revision: int
     face_revision: int
+    geometry_provider: str | None = None
+    inference: InferenceStatus | None = None
+    segmentation: str | None = None
+    renderers: tuple[str, ...] = ()
 
     @property
     def frame_age_ms(self) -> float:
@@ -619,6 +624,14 @@ class LiveSession:
                 rgb, support, warnings, applied = renderer.render(frame, recipe, projection)
                 if recipe.active and key is not None and key.geometry_warning:
                     warnings = (key.geometry_warning, *warnings)
+                current_geometry = key.geometry if key and projection and projection.valid else None
+                renderers = ("Lipstick DSP",) if "lipstick" in applied else ()
+                if "glasses" in applied:
+                    renderers += (
+                        "Pose-aware glasses"
+                        if projection.glasses_pose is not None
+                        else "Planar glasses",
+                    )
                 end = perf_counter_ns()
                 state = _frame_state(recipe, key, frame, projection)
                 with self._changed:
@@ -653,6 +666,19 @@ class LiveSession:
                         frame.source_shape,
                         epoch,
                         run.face_revision,
+                        geometry_provider=current_geometry.provider_name
+                        if current_geometry
+                        else None,
+                        inference=key.inference if key and recipe.active else None,
+                        segmentation=(
+                            "Classical lip mask"
+                            if projection
+                            and projection.valid
+                            and projection.lips
+                            and recipe.needs_lips
+                            else None
+                        ),
+                        renderers=renderers,
                     )
                     run.state = state
                     run.published += 1

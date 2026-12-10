@@ -300,6 +300,10 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
         self._input_name = inputs[0].name
         self._input_size = 256
 
+    @property
+    def execution(self):
+        return self._session.execution if self._session is not None else None
+
     def close(self) -> None:
         self._session = None
         self._detector = None

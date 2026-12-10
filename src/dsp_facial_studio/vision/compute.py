@@ -32,6 +32,30 @@ class ComputeConfig:
 DEFAULT_COMPUTE = ComputeConfig()
 
 
+@dataclass(frozen=True)
+class InferenceStatus:
+    model: str
+    providers: tuple[str, ...]
+    fallback: str | None
+
+    @property
+    def primary(self) -> str:
+        return self.providers[0].removesuffix("ExecutionProvider")
+
+
+@dataclass(frozen=True)
+class ExecutionSummary:
+    """Immutable provenance attached to a completed still revision or live frame."""
+
+    compute_requested: str
+    geometry_requested: str
+    geometry: str | None
+    segmentation: str | None = None
+    renderers: tuple[str, ...] = ()
+    inference: tuple[InferenceStatus, ...] = ()
+    reasons: tuple[str, ...] = ()
+
+
 class ModelSession:
     """Own one active ORT session and retry once on CPU after CUDA failure."""
 
@@ -72,6 +96,10 @@ class ModelSession:
     @property
     def providers(self) -> tuple[str, ...]:
         return tuple(self.session.get_providers())
+
+    @property
+    def execution(self) -> InferenceStatus:
+        return InferenceStatus(self.path.stem, self.providers, self.fallback_reason)
 
     def _report(self):
         if self.compute.report or self.fallback_reason:

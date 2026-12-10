@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+import cv2
 import numpy as np
 import pytest
 
@@ -9,14 +10,18 @@ from dsp_facial_studio.camera import LiveFrame
 from dsp_facial_studio.effects.catalog import get_preset
 from dsp_facial_studio.effects.color import linear_luminance, srgb_to_linear
 from dsp_facial_studio.effects.composition import EffectComposer, EffectRecipe, TintPresetRef
+from dsp_facial_studio.effects.contracts import TintParams
 from dsp_facial_studio.effects.hair import (
     _compress_hair_chroma,
     _map_hair_base,
+    render_multiscale_hair_tint,
     render_natural_hair_tint,
 )
 from dsp_facial_studio.live_analysis import LiveAnalyzer
 from dsp_facial_studio.live_session import _selected_face_changed
 from dsp_facial_studio.vision import ClassicalSegmentationProvider, ManualGeometryProvider
+from dsp_facial_studio.vision.contracts import SegmentationMasks
+from dsp_facial_studio.vision.hair_segmenter import hair_model_input, hair_probability
 from dsp_facial_studio.vision.onnx_provider import OptionalProviderUnavailableError
 from dsp_facial_studio.vision.selfie_segmentation import (
     HybridHairSegmentationProvider,
@@ -46,6 +51,142 @@ def test_logits_shape_normalization_and_rgb_sampling():
     np.testing.assert_allclose(probabilities.sum(axis=-1), 1.0)
     with pytest.raises(OptionalProviderUnavailableError):
         class_probabilities(logits[..., :4])
+
+
+def test_512_still_input_uses_unit_rgb_and_zero_temporal_prior():
+    image = np.full((5, 8, 3), (0.25, 0.5, 0.75), dtype=np.float32)
+    tensor = hair_model_input(image)
+    assert tensor.shape == (1, 512, 512, 4) and tensor.dtype == np.float32
+    np.testing.assert_array_equal(tensor[0, 128, 256], [0.25, 0.5, 0.75, 0])
+    assert not tensor[..., 3].any()
+    logits = np.empty((1, 512, 512, 2), np.float32)
+    logits[..., 0], logits[..., 1] = 9.0, 11.0
+    np.testing.assert_allclose(hair_probability(logits), 1 / (1 + np.exp(-2)))
+
+
+def test_512_can_refine_hair_without_overriding_multiclass_protected_skin(portrait):
+    image, geometry = portrait
+    probs = np.zeros((1, 256, 256, 6), np.float32)
+    probs[..., 0] = 1
+    probs[:, 10:105, 65:188, 0] = 0.08
+    probs[:, 10:105, 65:188, 1] = 0.92
+    probs[:, 55:80, 115:140] = (0, 0.09, 0, 0.91, 0, 0)
+    detail = np.ones((512, 512), np.float32)
+    for guided in (False, True):
+        mask = refine_hair(image, probs, geometry.bbox, detail=detail, guided=guided)
+        assert mask.protected_skin.any() and mask.protected_background.any()
+        assert not mask.alpha[mask.protected_skin | mask.protected_background].any()
+        assert mask.alpha.max() > 0.9
+
+
+def test_fused_coverage_does_not_amplify_a_boundary_probability_perturbation(portrait):
+    image, geometry = portrait
+    probability = np.full((1, 256, 256, 6), 0.03, np.float32)
+    probability[..., 1] = 0.18
+    probability[..., 0] = 0.70
+    probability[:, 18:77, 71:160, 1] = 0.72
+    probability[:, 18:77, 71:160, 0] = 0.16
+    detail = np.full((512, 512), 0.7, np.float32)
+    first = refine_hair(image, probability, geometry.bbox, detail=detail)
+    shifted = probability.copy()
+    shifted[..., 1] += 0.0001
+    shifted[..., 0] -= 0.0001
+    second = refine_hair(image, shifted, geometry.bbox, detail=detail + 0.0001)
+    assert first.alpha.max() > 0.65
+    assert np.max(abs(first.alpha - second.alpha)) < 0.002
+
+
+@pytest.mark.parametrize(
+    "preset", ["hair.honey-blonde", "hair.copper", "hair.black", "hair.silver"]
+)
+def test_multiscale_recolor_keeps_protected_source_and_zero_intensity_exact(portrait, preset):
+    image, _ = portrait
+    zero = np.zeros(image.shape[:2], np.float32)
+    hair, skin = zero.copy(), zero.copy()
+    hair[7:49, 25:90] = np.linspace(0.05, 1.0, 65, dtype=np.float32)
+    skin[32:49, 42:75] = 1
+    masks = SegmentationMasks(
+        zero.shape,
+        face_oval=zero,
+        skin=skin,
+        outer_lips=zero,
+        inner_mouth_exclusion=zero,
+        eyes=zero,
+        eyelids=zero,
+        eyebrows=zero,
+        cheeks=zero,
+        hair=hair,
+    )
+    params = TintParams(get_preset(preset).target_rgb, 0.8)
+    original = image.copy()
+    result = render_multiscale_hair_tint(image, masks, params)
+    assert np.isfinite(result.image).all() and result.image.min() >= 0 and result.image.max() <= 1
+    support = result.effective_mask > 0
+    assert support.any() and not support[skin > 0].any()
+    np.testing.assert_array_equal(image, original)
+    np.testing.assert_array_equal(result.image[~support], original[~support])
+    identity = render_multiscale_hair_tint(image, masks, replace(params, intensity=0))
+    np.testing.assert_array_equal(identity.image, original)
+
+
+def test_agreed_occluding_hair_can_cross_geometric_eye_guards_but_not_mouth(portrait):
+    image, _ = portrait
+    empty = np.zeros(image.shape[:2], np.float32)
+    guarded = empty.copy()
+    guarded[15:36, 10:95] = 1
+    lips = empty.copy()
+    lips[52:64, 10:95] = 1
+    agreement = empty.copy()
+    agreement[10:70, 10:30] = 1
+    agreement[10:70, 40:55] = 0.4
+    hair = np.maximum(guarded, lips)
+    masks = SegmentationMasks(
+        empty.shape,
+        face_oval=empty,
+        skin=guarded,
+        outer_lips=lips,
+        inner_mouth_exclusion=lips,
+        eyes=guarded,
+        eyelids=empty,
+        eyebrows=guarded,
+        cheeks=empty,
+        hair=hair,
+        metadata={"hair_skin_override": agreement},
+    )
+    output = render_multiscale_hair_tint(image, masks, TintParams((0.7, 0.55, 0.35), 0.85))
+    assert np.all(output.effective_mask[15:36, 10:30] == np.float32(0.85))
+    assert not output.effective_mask[15:36, 30:95].any()
+    assert not output.effective_mask[52:64].any()
+    np.testing.assert_array_equal(
+        output.image[output.effective_mask == 0], image[output.effective_mask == 0]
+    )
+
+
+def test_diffuse_transfer_keeps_fine_periodic_luminance():
+    h, w = 120, 128
+    strand = (0.04 * np.sin(np.arange(w) * np.pi / 2)).astype(np.float32)
+    y = np.broadcast_to(0.37 + strand, (h, w))
+    rgb = np.ascontiguousarray(np.stack((y * 1.15, y, y * 0.9), axis=2))
+    zero = np.zeros((h, w), np.float32)
+    masks = SegmentationMasks(
+        zero.shape,
+        face_oval=zero,
+        skin=zero,
+        outer_lips=zero,
+        inner_mouth_exclusion=zero,
+        eyes=zero,
+        eyelids=zero,
+        eyebrows=zero,
+        cheeks=zero,
+        hair=np.ones_like(zero),
+    )
+    tinted = render_multiscale_hair_tint(rgb, masks, TintParams((0.74, 0.37, 0.19), 0.85)).image
+
+    def energy(image):
+        luma = linear_luminance(srgb_to_linear(image))
+        return (luma - cv2.GaussianBlur(luma, (0, 0), 1))[28:-28, 28:-28].std()
+
+    assert 0.95 < energy(tinted) / energy(rgb) < 1.05
 
 
 def test_protected_skin_background_head_connected_strand_and_detached_component():

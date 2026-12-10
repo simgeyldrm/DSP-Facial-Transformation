@@ -79,6 +79,17 @@ def load(studio, path=SAMPLE):
     return studio.latest
 
 
+def test_backend_indicator_distinguishes_request_and_applied_renderer(make_window):
+    studio = make_window().still
+    load(studio)
+    studio.controls.glasses.enabled.setChecked(True)
+    wait_for(lambda: studio.export_ready and studio.latest.execution.renderers)
+    assert studio.latest.execution.geometry == "classical_haar"
+    assert "Requested Classical Haar / CPU" in studio.execution_label.text()
+    assert "Actual Classical Haar / CPU DSP" in studio.execution_label.text()
+    assert "Planar glasses" in studio.execution_label.text()
+
+
 def pixels(frame):
     return np.frombuffer(frame.pixels, dtype=np.uint8).reshape((*frame.hw, 3))
 

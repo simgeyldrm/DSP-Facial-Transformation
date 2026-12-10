@@ -29,9 +29,10 @@ from dsp_facial_studio.camera_devices import CameraDeviceCatalogue, CameraSelect
 from dsp_facial_studio.effects.composition import TintPresetRef
 from dsp_facial_studio.effects.glasses import GlassesSettings
 from dsp_facial_studio.live_session import LiveRecipe, LiveResult, LiveSession, LiveState, LiveStats
-from dsp_facial_studio.studio_controls import PresetCard, combo, note
+from dsp_facial_studio.studio_controls import PresetCard, combo, note, show_execution
 from dsp_facial_studio.studio_view import ComparisonView
 from dsp_facial_studio.studio_worker import DisplayFrame
+from dsp_facial_studio.vision.compute import ExecutionSummary
 
 
 class CameraLifecycle(StrEnum):
@@ -74,8 +75,12 @@ class LiveWorkspace(QWidget):
         *,
         device_catalogue: CameraDeviceCatalogue | None = None,
         named_source_factory: Callable[[bytes, CameraSettings], PushFrameSource] | None = None,
+        requested_geometry: str = "classical_haar",
+        requested_compute: str = "cpu",
     ) -> None:
         super().__init__()
+        self._requested_geometry = requested_geometry
+        self._requested_compute = requested_compute
         self._source_factory = source_factory or self._camera_source
         self._named_source_factory = named_source_factory
         if source_factory is None and named_source_factory is None:
@@ -166,6 +171,9 @@ class LiveWorkspace(QWidget):
         images.addLayout(labels)
         images.addWidget(self.compare, 1)
         images.addWidget(self.frame_status)
+        self.execution_label = note("")
+        self.execution_label.setAccessibleName("Live processing backend")
+        images.addWidget(self.execution_label)
         body.addLayout(images, 1)
         camera = self.camera_selector
         camera.add("Preview long side", self.resolution)
@@ -319,6 +327,7 @@ class LiveWorkspace(QWidget):
             self.start()
 
     def _clear_pair(self) -> None:
+        show_execution(self.execution_label, None)
         if self.latest is not None:
             self.invalidated_pairs += 1
             self.latest = None
@@ -389,6 +398,18 @@ class LiveWorkspace(QWidget):
                 label = f"{label} · {result.warnings[0]}"
         self.frame_status.setText(label)
         self.frame_status.setToolTip("\n".join(result.warnings))
+        show_execution(
+            self.execution_label,
+            ExecutionSummary(
+                self._requested_compute,
+                self._requested_geometry,
+                result.geometry_provider,
+                result.segmentation,
+                result.renderers,
+                (result.inference,) if result.inference else (),
+                result.warnings,
+            ),
+        )
         self._refresh_controls()
         self.frame_accepted.emit(result)
 

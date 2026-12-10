@@ -221,7 +221,7 @@ def create_main_window(
             self._dsp_lane = ScienceLane(self, VerticalSliceEngine, engine)
             self._inspector_lane = ScienceLane(
                 self,
-                partial(GeometryInspectorEngine, enable_onnx=enable_onnx, compute=compute),
+                partial(GeometryInspectorEngine, enable_onnx=enable_onnx, **compute.kwargs()),
                 inspector_engine,
             )
             self._dsp_lane.completed.connect(self._dsp_completed)
@@ -258,6 +258,8 @@ def create_main_window(
                 live_session_factory or LiveSession,
                 device_catalogue=live_device_catalogue,
                 named_source_factory=live_named_source_factory,
+                requested_geometry="onnx_landmarker" if hybrid_quality else "classical_haar",
+                requested_compute=compute.mode,
             )
             self.live.snapshot_requested.connect(self._capture_live_snapshot)
             self.live.shutdown_finished.connect(self.close)

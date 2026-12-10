@@ -62,3 +62,5 @@ def test_runtime_failure_retires_cuda_session_once(monkeypatch):
     session = ModelSession(Path("model.onnx"), None, ComputeConfig("cuda"))
     assert session.run(None, {}) == session.run(None, {}) == [42]
     assert opened == [CUDA, CPU] and "device lost" in session.fallback_reason
+    assert session.execution.primary == "CPU"
+    assert "device lost" in session.execution.fallback

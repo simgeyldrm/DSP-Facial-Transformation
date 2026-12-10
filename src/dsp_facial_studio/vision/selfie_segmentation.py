@@ -11,6 +11,7 @@ import numpy as np
 from dsp_facial_studio.core.image_io import validate_image
 from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig, ModelSession
 from dsp_facial_studio.vision.contracts import FaceGeometry, SegmentationMasks
+from dsp_facial_studio.vision.hair_segmenter import HairSegmenter, hair_probability
 from dsp_facial_studio.vision.model_registry import (
     ModelIntegrityError,
     ModelSpec,
@@ -103,6 +104,10 @@ class SelfieMulticlass:
         self._session = session
         self._input_name = input_tensor.name
 
+    @property
+    def execution(self):
+        return self._session.execution
+
     def logits(self, image: np.ndarray) -> np.ndarray:
         tensor = model_input(image)
         try:
@@ -121,6 +126,8 @@ class HairCoverage:
     confidence: float
     raw_hair: np.ndarray
     part_protection: np.ndarray
+    skin_override: np.ndarray | None = None
+    skin_guard: np.ndarray | None = None
 
 
 def _guided_hair(guide: np.ndarray, probability: np.ndarray) -> np.ndarray:
@@ -143,6 +150,8 @@ def _central_part_protection(
     guide: np.ndarray,
     skin: np.ndarray,
     box: tuple[float, float, float, float],
+    *,
+    adaptive: bool = False,
 ) -> np.ndarray:
     """Attenuate a narrow, bright scalp-like ridge tied to the detected hairline."""
     h, w = guide.shape
@@ -161,12 +170,26 @@ def _central_part_protection(
     local_rgb = rgb[ys, xs]
     warmth = local_rgb[..., 0] - local_rgb[..., 2]
     local_skin = skin[ys, xs]
+    reach = max(1, round(0.012 * bw))
+    # At small working scales the ridge flanks cannot reliably be separated
+    # from neighboring hair. Retain the earlier narrow rule at that scale.
+    extend = adaptive and reach >= 2
+    floor, light, shoulder_width = (
+        (0.027, 0.16, 0.048)
+        if extend
+        else (0.035, 0.17, 0.085)
+        if adaptive
+        else (0.065, 0.23, 0.14)
+    )
     candidate = (
-        (ridge > 0.065) & (local > 0.23) & (warmth > 0.012) & (warmth < 0.18) & (local_skin > 0.015)
+        (ridge > floor)
+        & (local > light)
+        & (warmth > 0.012)
+        & (warmth < 0.18)
+        & (local_skin > 0.015)
     )
     # Bridge small breaks to find components, then restrict protection to
     # the actual ridge pixels in the strongest component near the skin edge.
-    reach = max(1, round(0.012 * bw))
     linked = cv2.dilate(candidate.astype(np.uint8), np.ones((2 * reach + 1, 3), np.uint8))
     count, labels = cv2.connectedComponents(linked)
     near_skin = cv2.dilate(
@@ -179,13 +202,93 @@ def _central_part_protection(
     score[~attached] = 0.0
     winner = int(score.argmax())
     if score[winner] > 0.0:
-        ramp = np.clip((ridge - 0.065) / 0.14, 0.0, 1.0)
-        result[ys, xs] = np.where(candidate & (labels == winner), ramp * ramp * (3 - 2 * ramp), 0)
+        ramp = np.clip((ridge - floor) / shoulder_width, 0.0, 1.0)
+        core = np.where(candidate & (labels == winner), ramp * ramp * (3 - 2 * ramp), 0)
+        if extend:
+            # Cover the flanks of the same illuminated part. Keep the spread
+            # local and require source evidence so it does not erase adjacent hair.
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * reach + 1, 3))
+            adjacent = cv2.dilate(core, kernel, borderType=cv2.BORDER_REFLECT_101)
+            shoulder = (
+                _ramp(ridge, 0.004, floor) * _ramp(local, 0.13, 0.21) * _ramp(warmth, 0.004, 0.028)
+            )
+            core = np.maximum(core, 0.90 * adjacent * shoulder)
+        result[ys, xs] = core
     return result
 
 
+def _ramp(values: np.ndarray, low: float, high: float) -> np.ndarray:
+    t = np.clip((values - low) / (high - low), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def _fused_hair(image, probs, detail, box, guided):
+    """Continuous model fusion avoids large support flips at a component threshold."""
+    h, w = image.shape[:2]
+    background, hair, body, face, clothes, others = np.moveaxis(probs, -1, 0)
+    skin = body + face
+    detail = cv2.resize(detail, (w, h), interpolation=cv2.INTER_LINEAR)
+    protected_skin = (skin >= 0.48) & (skin >= hair + 0.13)
+    protected_background = (background >= 0.55) & (background >= hair + 0.17)
+    probability = 0.35 * hair + 0.65 * detail
+    guide = cv2.cvtColor(image.astype(np.float32, copy=False), cv2.COLOR_RGB2GRAY)
+    if guided:
+        boundary = np.clip((0.79 - probability) / 0.36, 0.0, 1.0)
+        probability += boundary * np.clip(
+            _guided_hair(guide, probability) - probability, -0.18, 0.18
+        )
+    x, y, bw, bh = box
+    # Single-subject mask. Smooth spatial bounds minimize influence from other
+    # heads while leaving room below the face for long hair.
+    rows, cols = np.ogrid[:h, :w]
+    horizontal = 1 - _ramp(abs(cols - (x + 0.5 * bw)), 1.38 * bw, 2.1 * bw)
+    vertical = (1 - _ramp(y - rows, 1.05 * bh, 1.46 * bh)) * (
+        1 - _ramp(rows - y, 2.4 * bh, 3.6 * bh)
+    )
+    context = _ramp(hair, 0.07, 0.35)
+    skin_guard = _ramp(skin, 0.25, 0.48) * _ramp(skin - hair, -0.18, 0.13)
+    other = np.maximum.reduce((background, clothes, others))
+    background_guard = _ramp(other, 0.45, 0.62) * _ramp(other - hair, 0.02, 0.17)
+    background_guard = np.maximum(background_guard, protected_background)
+    part = _central_part_protection(image, guide, skin, box, adaptive=True)
+    alpha = (
+        _ramp(probability, 0.17, 0.81)
+        * context
+        * horizontal
+        * vertical
+        * (1 - skin_guard)
+        * (1 - background_guard)
+        * (1 - part)
+    ).astype(np.float32)
+    alpha[protected_skin] = 0
+    # Agreement plus low semantic skin is evidence that hair occludes a
+    # geometric face region. The renderer can relax only those geometric guards.
+    override = (
+        _ramp(hair, 0.68, 0.88)
+        * _ramp(detail, 0.72, 0.93)
+        * (1 - _ramp(skin, 0.035, 0.15))
+        * (1 - part)
+    )
+    active = alpha > 0
+    return HairCoverage(
+        alpha,
+        protected_skin,
+        protected_background,
+        float(probability[active].mean()) if active.any() else 0.0,
+        hair,
+        part,
+        override,
+        skin_guard,
+    )
+
+
 def refine_hair(
-    image: np.ndarray, probabilities: np.ndarray, box: tuple[float, float, float, float]
+    image: np.ndarray,
+    probabilities: np.ndarray,
+    box: tuple[float, float, float, float],
+    *,
+    detail: np.ndarray | None = None,
+    guided: bool = True,
 ) -> HairCoverage:
     """Refine interpolated hair probabilities, protecting visible skin and background.
 
@@ -194,6 +297,8 @@ def refine_hair(
     """
     h, w = image.shape[:2]
     probs = cv2.resize(probabilities[0], (w, h), interpolation=cv2.INTER_LINEAR)
+    if detail is not None:
+        return _fused_hair(image, probs, detail, box, guided)
     background, hair, body, face, clothes, others = np.moveaxis(probs, -1, 0)
     skin = body + face
     protected_skin = (skin >= 0.48) & (skin >= hair + 0.13)
@@ -215,7 +320,7 @@ def refine_hair(
     support = selected[labels]
 
     guide = cv2.cvtColor(image.astype(np.float32, copy=False), cv2.COLOR_RGB2GRAY)
-    refined = _guided_hair(guide, hair)
+    refined = _guided_hair(guide, hair) if guided else hair
     # Keep confident probability cores. Bound edge corrections so the guide
     # cannot create hair from image gradients or erase strong model responses.
     boundary = np.clip((0.79 - hair) / 0.36, 0.0, 1.0)
@@ -243,25 +348,45 @@ class HybridHairSegmentationProvider(ClassicalSegmentationProvider):
         self._compute = compute
         self._model_dir = model_dir
         self._model: SelfieMulticlass | None = None
+        self._detail: HairSegmenter | None = None
         self._failure: str | None = None
+        self._detail_failure: str | None = None
 
     def hair_coverage(self, image: np.ndarray, geometry: FaceGeometry) -> HairCoverage:
+        rgb, probs = self._predict(image, geometry)
+        return refine_hair(rgb, probs, geometry.bbox)
+
+    def _predict(self, image, geometry):
         if image.shape[:2] != geometry.image_shape:
             raise ValueError("Image and geometry dimensions differ.")
         if self._model is None:
             self._model = SelfieMulticlass(self._model_dir, **self._compute.kwargs())
         rgb = np.repeat(image[:, :, None], 3, axis=2) if image.ndim == 2 else image
-        return refine_hair(rgb, class_probabilities(self._model.logits(rgb)), geometry.bbox)
+        return rgb, class_probabilities(self._model.logits(rgb))
 
     def segment(self, img_rgb: np.ndarray, geometry: FaceGeometry) -> SegmentationMasks:
+        return self._segment_with_hair(img_rgb, geometry, use_detail=False)
+
+    def segment_advanced(self, img_rgb: np.ndarray, geometry: FaceGeometry) -> SegmentationMasks:
+        return self._segment_with_hair(img_rgb, geometry, use_detail=True)
+
+    def _segment_with_hair(self, img_rgb, geometry, *, use_detail):
         if self._failure is None:
             try:
-                hair = self.hair_coverage(img_rgb, geometry)
+                rgb, probs = self._predict(img_rgb, geometry)
             except _PROVIDER_FAILURES as exc:
                 self._failure = str(exc)
                 self.close()
             else:
-                return self._segment(img_rgb, geometry, hair_override=(hair.alpha, hair.confidence))
+                detail = self._detail_probability(rgb) if use_detail else None
+                hair = refine_hair(rgb, probs, geometry.bbox, detail=detail)
+                return self._with_coverage(
+                    img_rgb,
+                    geometry,
+                    hair,
+                    detail_used=detail is not None,
+                    fallback=self._detail_failure if use_detail else None,
+                )
         baseline = ClassicalSegmentationProvider().segment(img_rgb, geometry)
         warning = f"Multiclass hair unavailable. Using classical segmentation. {self._failure}"
         return replace(
@@ -273,5 +398,38 @@ class HybridHairSegmentationProvider(ClassicalSegmentationProvider):
             },
         )
 
+    def _detail_probability(self, image: np.ndarray) -> np.ndarray | None:
+        if self._detail_failure is None:
+            try:
+                if self._detail is None:
+                    self._detail = HairSegmenter(self._model_dir, compute=self._compute)
+                return hair_probability(self._detail.logits(image))
+            except _PROVIDER_FAILURES as exc:
+                self._detail = None
+                self._detail_failure = (
+                    f"HairSegmenter 512 unavailable. Using SelfieMulticlass 256. {exc}"
+                )
+        return None
+
+    def _with_coverage(self, image, geometry, hair, *, detail_used=False, fallback=None):
+        masks = self._segment(image, geometry, hair_override=(hair.alpha, hair.confidence))
+        execution = tuple(
+            status
+            for model in (self._model, self._detail if detail_used else None)
+            if (status := getattr(model, "execution", None))
+        )
+        masks.metadata.update(
+            hair_model="HairSegmenter 512 + SelfieMulticlass 256"
+            if detail_used
+            else "SelfieMulticlass 256",
+            model_execution=execution,
+        )
+        if hair.skin_override is not None:
+            masks.metadata["hair_skin_override"] = hair.skin_override
+        if fallback:
+            masks.metadata["segmentation_fallback"] = fallback
+        return masks
+
     def close(self) -> None:
         self._model = None
+        self._detail = None
