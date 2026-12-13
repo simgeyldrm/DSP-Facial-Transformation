@@ -15,7 +15,7 @@ with `snapshot(cam)` and clears the camera. That frame enters the same
 `im2double`, grayscale expansion, and working-image path as an opened file.
 Phase 4C implements that camera-input capability as a transfer from the
 most recent accepted Live Try-On preview into the existing Still Studio
-source path. [Original FR1 source](../main.m#L3)
+source path. [Original FR1 source](../legacy/main.m#L3)
 
 The README also says, “Live preview applies lipstick and glasses to the
 largest detected face. It skips frames without a detected face.”
@@ -24,7 +24,7 @@ largest detected face. It skips frames without a detected face.”
 a face exists. Its loop displays the original frame when no face is
 detected and reports reciprocal iteration time. The default demo duration
 is 30 seconds and it clears the camera after the loop. The Phase 3A audit
-found no separate throughput target. [Original FR13 source](../liveTryOn.m)
+found no separate throughput target. [Original FR13 source](../legacy/liveTryOn.m)
 · [Batch 6 contracts and accepted offline evidence](phase3_batch6.md)
 
 ## Workspace and camera lifecycle
