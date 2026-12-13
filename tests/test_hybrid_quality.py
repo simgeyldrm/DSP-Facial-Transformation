@@ -211,6 +211,25 @@ def test_protected_skin_background_head_connected_strand_and_detached_component(
     assert coverage.alpha[47, 104] == 1
 
 
+def test_adaptive_part_is_continuous_at_internal_search_limits():
+    rgb = np.full((260, 260, 3), 0.12, np.float32)
+    skin = np.full((260, 260), 0.05, np.float32)
+    skin[144:160] = 0.88
+    # Bright vertical ridges touching the left or right edge of the ROI.
+    # Join the ridges so a single connected component spans the ROI.
+    for x in (108, 148, 130):
+        rgb[66:146, x : x + 4] = (0.54, 0.5, 0.47)
+    for row in range(80, 102):
+        dx = row - 80
+        for x in (108 + dx, 148 - dx):
+            rgb[row, x : x + 4] = (0.54, 0.5, 0.47)
+    mask = _central_part_protection(rgb, rgb.mean(-1), skin, (30, 150, 200, 200), adaptive=True)
+    assert mask[120, 130] > 0.9
+    assert not mask[:, 108].any() and not mask[:, 151].any()
+    assert not mask[66].any()
+    assert not mask[:, 0].any()
+
+
 def test_part_guard_follows_attached_warm_ridge_and_leaves_adjacent_hair():
     rgb = np.full((140, 140, 3), 0.18, np.float32)
     skin = np.full((140, 140), 0.03, np.float32)

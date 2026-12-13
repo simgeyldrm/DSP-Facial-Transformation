@@ -176,6 +176,33 @@ def test_pose_parallax_requires_bidirectional_nose_and_eye_evidence(texture, mon
         assert live_tracking._pose_parallax(ref, ref.gray, np.eye(2, 3), POLICY) is expected
 
 
+def test_pose_parallax_registers_roll_scale_and_gain_but_not_a_moving_nose(texture):
+    from dsp_facial_studio.live_tracking import _pose_parallax
+
+    key = keyframe(texture)
+    dense = np.zeros((478, 3), np.float32)
+    dense[list(POSE_IDS[:8]), :2] = [
+        (70, 78),
+        (94, 78),
+        (130, 78),
+        (154, 78),
+        (111, 104),
+        (112, 109),
+        (112, 114),
+        (112, 119),
+    ]
+    key = replace(key, geometry=replace(key.geometry, dense_landmarks=dense))
+    m = cv2.getRotationMatrix2D((112, 98), 8.0, 1.05)
+
+    def transform(gray):
+        return cv2.warpAffine((gray * 0.61).astype(np.uint8), m, gray.shape[::-1])
+
+    assert not _pose_parallax(key, transform(key.gray), m, POLICY)
+    moved = key.gray.copy()
+    moved[91:136, 93:138] = key.gray[91:136, 90:135]
+    assert _pose_parallax(key, transform(moved), m, POLICY)
+
+
 def test_partial_occlusion_blocks_lip_transport_until_post_loss_key(texture, monkeypatch):
     from dsp_facial_studio import live_tracking
 
@@ -197,6 +224,69 @@ def test_partial_occlusion_blocks_lip_transport_until_post_loss_key(texture, mon
     fresh = replace(keyframe(texture, 3, 66), lips=key.lips)
     current = tracker.update(fresh, frame(texture, 4, 99), POLICY).projection
     np.testing.assert_allclose(current.lips[0], outer, atol=0.07)
+
+
+def test_current_pose_can_resolve_low_contrast_but_not_flat_or_blurred_eyes():
+    from dsp_facial_studio.live_tracking import _fresh_detail, _region
+
+    grid = _region((40, 40), (26, 17), (27, 18))
+    x = np.indices((80, 80))[1]
+    low = np.rint(64 + 12 * np.cos(2 * np.pi * x / 6.5)).astype(np.uint8)
+    assert not _fresh_detail(low, grid, 10.0)
+    assert _fresh_detail(low, grid, 10.0, normalize_contrast=True)
+    for v in (
+        np.full_like(low, 80),
+        np.rint(64 + 20 * np.cos(2 * np.pi * x / 35)).astype(np.uint8),
+    ):
+        assert not _fresh_detail(v, grid, 10.0, normalize_contrast=True)
+
+
+def test_current_frame_mode_does_not_flow_or_reuse_a_timed_out_key(texture, monkeypatch):
+    from dsp_facial_studio import live_tracking
+    from dsp_facial_studio.live_session import LiveState
+
+    def forbidden(*args):
+        pytest.fail("current landmarks must not pass through optical flow")
+
+    monkeypatch.setattr(live_tracking, "_track", forbidden)
+    source = ControlledSource()
+    release = Event()
+
+    class BlockSecond(LiveAnalyzer):
+        def __init__(self):
+            super().__init__(FixtureGeometry)
+
+        def analyze(self, frame, needs_lips):
+            if frame.sequence == 2:
+                assert release.wait(3)
+            return super().analyze(frame, needs_lips)
+
+    bgr = np.rint(texture[..., ::-1] * 255).astype(np.uint8)
+    with LiveSession(
+        lambda: source,
+        recipe=GLASSES,
+        motion_robust=True,
+        current_glasses=True,
+        analyzer_factory=BlockSecond,
+        preview_longest_side=233,
+    ) as session:
+        session.start()
+        try:
+            source.frames.put(bgr)
+            first = session.wait_result(timeout=3)
+            assert first.state == LiveState.CURRENT and first.applied == ("glasses",)
+            source.frames.put(bgr)
+            lost = session.wait_result(after=1, timeout=3)
+            assert not lost.applied and lost.rgb is lost.original_rgb
+        finally:
+            release.set()
+        ready(session, lambda s: s.analysis_completed == 2)
+        source.frames.put(np.full_like(bgr, 230))
+        blank = session.wait_result(after=2, timeout=3)
+        assert blank.rgb is blank.original_rgb and not blank.applied
+        source.frames.put(bgr)
+        restored = session.wait_result(after=3, timeout=3)
+        assert restored.sequence == restored.analysis_sequence == 4 and restored.applied
 
 
 def test_live_loss_fence_discards_an_inflight_old_inference(texture):

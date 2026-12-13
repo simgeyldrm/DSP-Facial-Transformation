@@ -83,6 +83,8 @@ class KeyframeAnalysis:
     glasses_pose: HeadPose | None = None
     pose_warning: str | None = None
     inference: InferenceStatus | None = None
+    detection_rejection: str | None = None
+    retried: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -159,6 +161,8 @@ class LiveAnalyzer:
         try:
             if self._provider is None:
                 self._provider = self._provider_factory()
+                if self._pose_glasses and hasattr(self._provider, "live_retry"):
+                    self._provider.live_retry = True
             return self._provider.detect(rgb)
         except (OptionalProviderUnavailableError, ModelIntegrityError, OSError) as exc:
             if self._fallback_factory is None or self._fallback_warning is not None:
@@ -214,6 +218,8 @@ class LiveAnalyzer:
             glasses_pose=pose,
             pose_warning=pose_warning,
             inference=getattr(self._provider, "execution", None),
+            detection_rejection=getattr(self._provider, "last_rejection", None),
+            retried=getattr(self._provider, "retried", False),
         )
 
     def close(self) -> None:

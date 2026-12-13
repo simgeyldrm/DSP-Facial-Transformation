@@ -28,6 +28,7 @@ from dsp_facial_studio.camera import (
 from dsp_facial_studio.camera_devices import CameraDeviceCatalogue, CameraSelector
 from dsp_facial_studio.effects.composition import TintPresetRef
 from dsp_facial_studio.effects.glasses import GlassesSettings
+from dsp_facial_studio.live_diagnostics import LiveTrace, outcome
 from dsp_facial_studio.live_session import LiveRecipe, LiveResult, LiveSession, LiveState, LiveStats
 from dsp_facial_studio.studio_controls import PresetCard, combo, note, show_execution
 from dsp_facial_studio.studio_view import ComparisonView
@@ -63,6 +64,31 @@ class CapturedStill:
     revision: int
 
 
+class _LiveComparison(ComparisonView):
+    """Record actual Qt paint calls separately from accepted worker results."""
+
+    trace: LiveTrace | None = None
+    sequence = 0
+    content = "blank"
+
+    def source_only(self):
+        # Revoke both geometry and snapshot eligibility between face revisions.
+        # The last displayed source can stay visible, never its obsolete overlay.
+        if self._source is not None:
+            self.set_frames(self._source, self._source)
+            self.content = "source_only"
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        if self.trace:
+            self.trace.mark("paint", self.sequence, self.content if self._source else "blank")
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        if self.trace:
+            self.trace.mark("view", self.sequence, "resize")
+
+
 class LiveWorkspace(QWidget):
     snapshot_requested = Signal()
     frame_accepted = Signal(object)
@@ -78,8 +104,10 @@ class LiveWorkspace(QWidget):
         requested_geometry: str = "classical_haar",
         requested_compute: str = "cpu",
         requested_eyewear: str = "cpu",
+        live_diagnostics: bool = False,
     ) -> None:
         super().__init__()
+        self._live_diagnostics = live_diagnostics
         self._requested_geometry = requested_geometry
         self._requested_compute = requested_compute
         self._requested_eyewear = requested_eyewear
@@ -127,7 +155,7 @@ class LiveWorkspace(QWidget):
         self.diagnostics = note("")
         self.lipstick = PresetCard("Lipstick", "lipstick")
         self.glasses = PresetCard("Glasses", "glasses")
-        self.compare = ComparisonView()
+        self.compare = _LiveComparison()
         self.compare.setAccessibleName("Synchronized original and live try-on previews")
         self.start_button.clicked.connect(self.start)
         self.stop_button.clicked.connect(self.stop)
@@ -176,6 +204,14 @@ class LiveWorkspace(QWidget):
         self.execution_label = note("")
         self.execution_label.setAccessibleName("Live processing backend")
         images.addWidget(self.execution_label)
+        # Wrapping backend and rejection text used to resize both fitted images
+        # every time tracking changed. Reserve a stable, font-relative area.
+        for item, lines in (
+            (self.frame_status, 2),
+            (self.execution_label, 3),
+            (self.diagnostics, 2),
+        ):
+            item.setFixedHeight(lines * item.fontMetrics().lineSpacing() + 6)
         body.addLayout(images, 1)
         camera = self.camera_selector
         camera.add("Preview long side", self.resolution)
@@ -227,6 +263,8 @@ class LiveWorkspace(QWidget):
                 CameraLifecycle.STARTING,
             ):
                 self._session.set_recipe(configured)
+                if self.compare.trace:
+                    self.compare.trace.recipe(self._last_sequence, configured)
                 self.frame_status.setText("Waiting for a frame with the current settings.")
             self._refresh_controls()
 
@@ -255,10 +293,24 @@ class LiveWorkspace(QWidget):
             return self._source_factory(camera)
 
         try:
+            trace = LiveTrace() if self._live_diagnostics else None
+            if trace:
+                trace.mark(
+                    "start",
+                    0,
+                    "synthetic"
+                    if self._synthetic
+                    else ("qt" if identity is not None else "opencv"),
+                    f"preview_{self.resolution.currentData()}",
+                    self._requested_compute,
+                    self._requested_eyewear,
+                )
+                trace.recipe(0, self._configuration)
             session = self._session_factory(
                 make_source,
                 preview_longest_side=int(self.resolution.currentData()),
                 recipe=self._configuration,
+                **({"trace": trace} if trace else {}),
             )
             self._requested = camera
             self._started_ns = perf_counter_ns()
@@ -269,6 +321,8 @@ class LiveWorkspace(QWidget):
             self._refresh_controls()
             return False
         self._session = session
+        self.compare.trace = trace
+        self.compare.sequence = 0
         self._generation += 1
         self._last_sequence = self.accepted_count = self.invalidated_pairs = self.rejected_pairs = 0
         self._next_details_ns = 0
@@ -295,6 +349,8 @@ class LiveWorkspace(QWidget):
     def _begin_stop(self) -> None:
         if self._session is None or self.state is CameraLifecycle.STOPPING:
             return
+        if self.compare.trace:
+            self.compare.trace.mark("stop", self._last_sequence)
         self._clear_pair()
         self.state = CameraLifecycle.STOPPING
         self.frame_status.setText(
@@ -320,6 +376,14 @@ class LiveWorkspace(QWidget):
         if self.state is not CameraLifecycle.FAILED:
             self.state = CameraLifecycle.INACTIVE
         self._show_details(perf_counter_ns())
+        trace, self.compare.trace = self.compare.trace, None
+        if trace:
+            try:
+                path = trace.save()
+            except OSError:
+                self.diagnostics.setText("Live diagnostics could not be saved.")
+            else:
+                self.diagnostics.setText(f"Live diagnostics saved to {path}")
         self._refresh_controls()
         if self._awaiting_close:
             self._awaiting_close = False
@@ -333,7 +397,7 @@ class LiveWorkspace(QWidget):
         if self.latest is not None:
             self.invalidated_pairs += 1
             self.latest = None
-            self.compare.clear()
+        self.compare.clear()
 
     def _poll(self) -> None:
         assert self._session is not None
@@ -360,8 +424,20 @@ class LiveWorkspace(QWidget):
             if stats.workers_retired:
                 self._retire()
             return
+        trace = self.compare.trace
         if self.latest and not self._matches(self.latest, stats):
-            self._clear_pair()
+            if self.latest.face_revision != stats.face_revision and self._matches(
+                self.latest, stats, ignore_face=True
+            ):
+                if trace:
+                    trace.mark("view", self.latest.sequence, "face_revision")
+                self.latest = None
+                self.invalidated_pairs += 1
+                self.compare.source_only()
+                show_execution(self.execution_label, None)
+                self._refresh_controls()
+            else:
+                self._clear_pair()
             self.frame_status.setText("Waiting for a frame with validated geometry.")
         if result is not None:
             self._last_sequence = result.sequence
@@ -369,13 +445,19 @@ class LiveWorkspace(QWidget):
                 self._accept_pair(result)
             else:
                 self.rejected_pairs += 1
+                if trace:
+                    trace.mark(
+                        "rejected",
+                        result.sequence,
+                        "inactive" if not self._active else "pair_mismatch",
+                    )
         if perf_counter_ns() >= self._next_details_ns:
             self._show_details(perf_counter_ns())
 
-    def _matches(self, result: LiveResult, stats: LiveStats) -> bool:
+    def _matches(self, result: LiveResult, stats: LiveStats, *, ignore_face=False) -> bool:
         return (
-            (result.generation, result.revision, result.face_revision)
-            == (self._backend_generation, stats.revision, stats.face_revision)
+            (result.generation, result.revision) == (self._backend_generation, stats.revision)
+            and (ignore_face or result.face_revision == stats.face_revision)
             and result.generation == stats.generation
             and result.original_rgb.shape == result.rgb.shape
             and result.rgb.shape[:2] == stats.preview_shape
@@ -387,6 +469,10 @@ class LiveWorkspace(QWidget):
         edited = (
             original if result.rgb is result.original_rgb else DisplayFrame.from_rgb(result.rgb)
         )
+        self.compare.sequence = result.sequence
+        self.compare.content = outcome(result.applied)
+        if self.compare.trace:
+            self.compare.trace.mark("accepted", result.sequence, self.compare.content)
         self.compare.set_frames(original, edited)
         self.last_acceptance_ns = perf_counter_ns()
         self.latest = result
@@ -399,7 +485,7 @@ class LiveWorkspace(QWidget):
             if result.warnings:
                 label = f"{label} · {result.warnings[0]}"
         self.frame_status.setText(label)
-        self.frame_status.setToolTip("\n".join(result.warnings))
+        self.frame_status.setToolTip("\n".join(dict.fromkeys((label, *result.warnings))))
         show_execution(
             self.execution_label,
             ExecutionSummary(
@@ -411,6 +497,7 @@ class LiveWorkspace(QWidget):
                 (result.inference,) if result.inference else (),
                 result.warnings,
                 self._requested_eyewear,
+                result.gl_device,
             ),
         )
         self._refresh_controls()

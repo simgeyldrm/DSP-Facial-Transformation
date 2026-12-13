@@ -426,6 +426,9 @@ class StillImageSession:
             inference,
             reasons,
             self._eyewear.requested if self._eyewear else "cpu",
+            getattr(self._eyewear, "device", None)
+            if "Asset OpenGL glasses" in result.renderers
+            else None,
         )
 
     def render(self, recipe: EffectRecipe, *, use_cache: bool = True) -> RenderResult:

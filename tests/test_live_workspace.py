@@ -321,6 +321,57 @@ def test_recipe_change_discards_blocked_render_and_synchronizes_pair(windows):
     assert cleared.state is LiveState.BYPASS and cleared.rgb is cleared.original_rgb
 
 
+def test_trace_and_source_only_revision_gap(windows, monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    factory, made = fixture_factory()
+    window = windows(factory)
+    live = window.live
+    live._live_diagnostics = True
+    monkeypatch.chdir(tmp_path)
+    source = start(window, made)
+    first = publish(live, source, bgr())
+    current = live.snapshot_context()
+    edited = replace(
+        first,
+        rgb=1 - first.rgb,
+        applied=("glasses",),
+        state=LiveState.REUSED,
+        geometry_provider="onnx_landmarker",
+        renderers=("Asset OpenGL glasses",),
+        gl_device="Fixture GPU",
+        warnings=("rejection " * 45,),
+    )
+    initial = live.compare.size()
+    live._accept_pair(edited)
+    QApplication.processEvents()
+    assert live.compare.size() == initial
+    assert "Fixture GPU" in live.execution_label.toolTip()
+    assert live.compare._edited != live.compare._original
+    stats = replace(live.stats, face_revision=first.face_revision + 1)
+    with monkeypatch.context() as m:
+        m.setattr(live._session, "poll", lambda **kw: (stats, None))
+        live._poll()
+        assert live.latest is None and live.take_snapshot(current) is None
+        assert (
+            live.compare._edited == live.compare._original and not live.compare._original.isNull()
+        )
+        live.compare.repaint()
+        m.setattr(live._session, "poll", lambda **kw: (stats, edited))
+        live._poll()
+        assert live.rejected_pairs == 1
+    live.stop()
+    wait_for(lambda: live.state is CameraLifecycle.INACTIVE)
+    assert live.compare._original.isNull()
+    log = json.loads(next((tmp_path / "results/live").glob("*.json")).read_text())
+    assert log["counts"]["start.synthetic"] == 1
+    assert log["counts"]["start.preview_480"] == 1
+    assert log["counts"]["recipe.glasses_off"] == 1
+    assert log["counts"]["paint.source_only"] >= 1
+    assert log["counts"]["rejected.pair_mismatch"] == 1
+    assert "rejection " not in str(log)
+
+
 def test_no_face_and_tracking_loss_offer_current_fallback_and_refresh(windows):
     factory, made = fixture_factory()
     first, second = Event(), Event()

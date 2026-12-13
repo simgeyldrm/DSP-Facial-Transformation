@@ -40,6 +40,7 @@ from dsp_facial_studio.vision.legacy_landmarks import geometry_reference
 if TYPE_CHECKING:
     from dsp_facial_studio.camera import CameraSettings, FrameSource, PushFrameSource
     from dsp_facial_studio.camera_devices import CameraDeviceCatalogue
+    from dsp_facial_studio.effects.temple_fit import EarFit
     from dsp_facial_studio.live_session import LiveSession
     from dsp_facial_studio.still_session import StillImageSession
 
@@ -128,6 +129,8 @@ def create_main_window(
     hybrid_quality: bool = False,
     compute: ComputeConfig = DEFAULT_COMPUTE,
     eyewear_backend: str = "cpu",
+    ear_fit: EarFit | None = None,
+    live_diagnostics: bool = False,
     initial_still_path: Path | None = None,
     still_session_factory: Callable[[], StillImageSession] | None = None,
     live_source_factory: Callable[[CameraSettings], FrameSource] | None = None,
@@ -177,7 +180,7 @@ def create_main_window(
             surface = make_surface() if eyewear_backend == "opengl" else None
             if surface is not None:
                 eyewear_surfaces.append(surface)
-            return partial(EyewearRenderer, surface, requested=eyewear_backend)
+            return partial(EyewearRenderer, surface, requested=eyewear_backend, ear_fit=ear_fit)
 
         still_session_factory = still_session_factory or partial(
             StillImageSession,
@@ -192,6 +195,7 @@ def create_main_window(
             analyzer_factory=partial(hybrid_live_analyzer, compute),
             renderer_factory=partial(LiveRenderer, eyewear_factory=eyewear_factory()),
             motion_robust=True,
+            current_glasses=True,
         )
 
     elif still_session_factory is None and compute != ComputeConfig():
@@ -275,6 +279,7 @@ def create_main_window(
                 requested_geometry="onnx_landmarker" if hybrid_quality else "classical_haar",
                 requested_compute=compute.mode,
                 requested_eyewear=eyewear_backend if hybrid_quality else "cpu",
+                live_diagnostics=live_diagnostics,
             )
             self.live.snapshot_requested.connect(self._capture_live_snapshot)
             self.live.shutdown_finished.connect(self.close)
@@ -1188,7 +1193,25 @@ def main(argv: list[str] | None = None) -> int:
         default="opengl",
         help="Hybrid eyewear renderer. OpenGL falls back to the procedural CPU path.",
     )
+    parser.add_argument(
+        "--live-diagnostics",
+        action="store_true",
+        help="Save bounded live reason codes and counters under results/live on Stop.",
+    )
+    parser.add_argument(
+        "--ear-fit", type=Path, help="Local ear calibration for hybrid OpenGL eyewear."
+    )
     args = parser.parse_args(argv)
+    ear_fit = None
+    if args.ear_fit:
+        if args.headless or not args.hybrid_quality or args.eyewear != "opengl":
+            parser.error("--ear-fit requires the hybrid OpenGL workspace.")
+        from dsp_facial_studio.effects.temple_fit import EarFit
+
+        try:
+            ear_fit = EarFit.load(args.ear_fit)
+        except (OSError, ValueError, OverflowError) as exc:
+            parser.error(f"Cannot load ear calibration. {exc}")
 
     if args.headless:
         engine = VerticalSliceEngine(image_path=args.image)
@@ -1216,6 +1239,8 @@ def main(argv: list[str] | None = None) -> int:
         hybrid_quality=args.hybrid_quality,
         compute=ComputeConfig(args.compute, report=True),
         eyewear_backend=args.eyewear,
+        ear_fit=ear_fit,
+        live_diagnostics=args.live_diagnostics,
         initial_still_path=args.image,
     )
     window.show()

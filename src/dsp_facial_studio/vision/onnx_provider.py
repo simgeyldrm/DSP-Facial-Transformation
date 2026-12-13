@@ -268,6 +268,9 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
 
         self._det_max_dimension = det_max_dimension
         self._presence_threshold = presence_threshold
+        self.live_retry = False
+        self.retried = False
+        self.last_rejection = None
         try:
             detector = cv2.FaceDetectorYN.create(
                 str(yunet_path), "", (320, 320), float(det_score_threshold), 0.3, 5000
@@ -369,6 +372,8 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
     ) -> FaceGeometry | None:
         if self._session is None:
             raise RuntimeError("OnnxFaceLandmarkerProvider session is closed.")
+        self.last_rejection = None
+        self.retried = False
         validate_image(img_rgb, allow_gray=True, allow_rgb=True)
         height, width = img_rgb.shape[:2]
 
@@ -388,6 +393,7 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
             bgr_u8 = rgb_u8[:, :, ::-1]
             raw_boxes, kps_map, scores = self._detect_with_yunet(bgr_u8)
             if not raw_boxes:
+                self.last_rejection = "yunet_missing"
                 return None
             primary, all_boxes = select_primary_bbox(raw_boxes, height, width)
             best_idx = min(
@@ -398,9 +404,25 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
             )
             kps_eye_pair = kps_map[best_idx][:2]
             det_score = scores[best_idx]
-        return self._estimate_landmarks(
+        result = self._estimate_landmarks(
             rgb_u8, primary, all_boxes, kps_eye_pair, det_score, manual_box is not None
         )
+        if (
+            result is None
+            and self.live_retry
+            and self.last_rejection == "landmark_presence"
+            and kps_eye_pair is not None
+            and det_score >= 0.8
+        ):
+            # One independent, tighter crop from THIS YuNet detection. Same
+            # model, presence threshold, box provenance and downstream PnP.
+            self.retried = True
+            result = self._estimate_landmarks(
+                rgb_u8, primary, all_boxes, kps_eye_pair, det_score, False, eye_crop=True
+            )
+            if result is not None:
+                self.last_rejection = None
+        return result
 
     def _estimate_landmarks(
         self,
@@ -410,6 +432,8 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
         kps_eye_pair: np.ndarray | None,
         det_score: float,
         manual_box_given: bool,
+        *,
+        eye_crop: bool = False,
     ) -> FaceGeometry | None:
         session = self._session
         if session is None:
@@ -425,6 +449,10 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
             dy = float(kps_eye_pair[1, 1] - kps_eye_pair[0, 1])
             if math.hypot(dx, dy) > 1.0:
                 angle_deg = math.degrees(math.atan2(dy, dx))
+                if eye_crop:
+                    # Eye line near 40% of crop height. Clamp the extent in yaw.
+                    side = float(np.clip(3.35 * math.hypot(dx, dy), 1.12 * max(pw, ph), side))
+                    cx, cy = kps_eye_pair.mean(axis=0) + np.array([-dy, dx]) * 0.32
 
         crop_rgb, inv_affine = _warp_square_roi(rgb_u8, cx, cy, side, angle_deg, self._input_size)
         blob = np.transpose(crop_rgb.astype(np.float32) / np.float32(255.0), (2, 0, 1))[
@@ -448,6 +476,7 @@ class OnnxFaceLandmarkerProvider(GeometryProvider):
         logit = float(np.ravel(raw_logits)[0])
         presence = 1.0 / (1.0 + math.exp(-max(-40.0, min(40.0, logit))))
         if presence < self._presence_threshold:
+            self.last_rejection = "landmark_presence"
             return None
 
         pts_3d = np.asarray(raw_landmarks[0], dtype=np.float64).copy()

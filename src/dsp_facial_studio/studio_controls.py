@@ -83,7 +83,8 @@ def show_execution(label: QLabel, summary: ExecutionSummary | None) -> None:
     hint = " · See backend diagnostics" if reasons else ""
     label.setText(f"{selection}\n{detail}{hint}")
     models = tuple(f"{item.model}: {', '.join(item.providers)}" for item in summary.inference)
-    label.setToolTip("\n".join((selection, detail, *models, *reasons)))
+    device = (f"OpenGL device · {summary.gl_device}",) if summary.gl_device else ()
+    label.setToolTip("\n".join((selection, detail, *device, *models, *reasons)))
 
 
 class ValueSlider(QWidget):

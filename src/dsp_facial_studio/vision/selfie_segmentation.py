@@ -213,6 +213,21 @@ def _central_part_protection(
                 _ramp(ridge, 0.004, floor) * _ramp(local, 0.13, 0.21) * _ramp(warmth, 0.004, 0.028)
             )
             core = np.maximum(core, 0.90 * adjacent * shoulder)
+        # Search limits are not physical edges. Keep the medial ridge intact
+        # and taper peripheral response only against internal ROI boundaries.
+        if adaptive:
+            rows, cols = np.ogrid[ys.start : ys.stop, xs.start : xs.stop]
+            # Soften the binary component decision at strand scale before
+            # applying the window. Dense scalp cores remain fully protected.
+            sigma = max(0.55, reach * 0.22)
+            soft = cv2.GaussianBlur(core, (0, 0), sigma)
+            core = np.maximum(soft, core * _ramp(soft, 0.35, 0.80))
+            feather = max(2, round(0.045 * bw))
+            for grid, limits, extent in ((cols, xs, w), (rows, ys, h)):
+                if limits.start > 0:
+                    core *= _ramp(grid - limits.start, 0, feather)
+                if limits.stop < extent:
+                    core *= _ramp(limits.stop - 1 - grid, 0, feather)
         result[ys, xs] = core
     return result
 
@@ -220,6 +235,43 @@ def _central_part_protection(
 def _ramp(values: np.ndarray, low: float, high: float) -> np.ndarray:
     t = np.clip((values - low) / (high - low), 0, 1)
     return t * t * (3 - 2 * t)
+
+
+def _strand_alpha(guide, probability, detail, hair, skin, part):
+    """Local two-layer luminance matting, float32 with reflected image borders.
+
+    Only answer uncertain pixels near supported hair. Weak separation, skin
+    and the central part fall back continuously to the semantic estimate.
+    """
+    radius = int(np.clip(round(max(guide.shape) / 95), 4, 16))
+
+    def mean(x):
+        return cv2.boxFilter(x, -1, (2 * radius + 1,) * 2, borderType=cv2.BORDER_REFLECT_101)
+
+    fg = _ramp(probability, 0.60, 0.87)
+    bg = 1 - _ramp(probability, 0.12, 0.41)
+    f, b = mean(fg), mean(bg)
+    front = mean(fg * guide) / np.maximum(f, 1.0e-5)
+    back = mean(bg * guide) / np.maximum(b, 1.0e-5)
+    diff = front - back
+    local = np.clip((guide - back) * diff / (diff * diff + 0.001), 0, 1)
+    certainty = _ramp(f, 0.025, 0.22) * _ramp(b, 0.025, 0.2) * _ramp(abs(diff), 0.05, 0.23)
+    alpha = _ramp(probability, 0.17, 0.81)
+    # Recover fine, foreground-coloured filaments and small interior holes.
+    # Both network evidence and local foreground support are required.
+    band = _ramp(probability, 0.12, 0.38) * (1 - _ramp(probability, 0.68, 0.86))
+    safe = (1 - _ramp(skin, 0.035, 0.2)) * (1 - _ramp(part, 0, 0.1))
+    interior = _ramp(f, 0.65, 0.94) * _ramp(hair, 0.46, 0.73)
+    # Dark strands often border bright specular hair. Only attenuate the
+    # background side when the semantic detail plane also favours background.
+    correction = local - alpha
+    decrease = (1 - _ramp(detail, 0.23, 0.45)) * (1 - _ramp(hair, 0.20, 0.4))
+    estimate = alpha + 0.65 * certainty * np.where(
+        correction < 0, correction * decrease, correction
+    )
+    estimate += 0.65 * interior * (1 - estimate)
+    support = band * safe * _ramp(detail, 0.16, 0.43)
+    return alpha + support * (estimate - alpha)
 
 
 def _fused_hair(image, probs, detail, box, guided):
@@ -251,8 +303,13 @@ def _fused_hair(image, probs, detail, box, guided):
     background_guard = _ramp(other, 0.45, 0.62) * _ramp(other - hair, 0.02, 0.17)
     background_guard = np.maximum(background_guard, protected_background)
     part = _central_part_protection(image, guide, skin, box, adaptive=True)
+    base = (
+        _strand_alpha(guide, probability, detail, hair, skin, part)
+        if guided
+        else _ramp(probability, 0.17, 0.81)
+    )
     alpha = (
-        _ramp(probability, 0.17, 0.81)
+        base
         * context
         * horizontal
         * vertical
