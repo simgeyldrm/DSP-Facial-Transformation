@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from enum import StrEnum
 
 import cv2
 import numpy as np
@@ -15,6 +16,7 @@ from dsp_facial_studio.live_analysis import (
     ProjectedAnalysis,
     TemporalPolicy,
     _apply,
+    _fit_similarity,
     _gray,
     _rejected,
     _rivals_still_smaller,
@@ -24,7 +26,7 @@ from dsp_facial_studio.live_analysis import (
     project_analysis,
 )
 from dsp_facial_studio.vision.contracts import FaceGeometry
-from dsp_facial_studio.vision.head_pose import POSE_IDS, HeadPose
+from dsp_facial_studio.vision.head_pose import POSE_IDS, HeadPose, reference_point
 
 MOTION_RETRY_SECONDS = 0.075
 _MAX_SAMPLE_GAP = 0.25
@@ -181,13 +183,20 @@ def _regions(face: FaceGeometry):
     return body, eyes, mouth
 
 
-def _fresh_detail(gray, region, threshold):
+def _fresh_detail(gray, region, threshold, *, normalize_contrast=False):
     if np.any(region < 1) or np.any(region >= np.array(gray.shape[::-1]) - 2):
         return False
     values = _sample(gray, region)
-    return (
-        float(values.std()) >= 7.0 and float(cv2.Laplacian(values, cv2.CV_32F).std()) >= threshold
-    )
+    contrast = float(values.std())
+    if contrast < 7.0:
+        return False
+    detail = float(cv2.Laplacian(values, cv2.CV_32F).std())
+    # A low-contrast but resolved eye has proportionally smaller derivatives.
+    # Allow at most one stop of contrast normalization for a current PnP fit.
+    # Never use this allowance to authorize optical-flow transport.
+    if normalize_contrast:
+        detail *= min(2.0, max(1.0, 20.0 / contrast))
+    return detail >= threshold
 
 
 def _allowable_motion(matrix, face, policy):
@@ -213,7 +222,19 @@ def _pose_parallax(key, gray, matrix, policy):
         return False
     image_points = dense[list(POSE_IDS[:8]), :2].copy()
     first = image_points[:, None]
-    expected = _apply(matrix, image_points).astype(np.float32)
+    # LK compares translated patches. Register roll and scale first, otherwise
+    # a rotating patch alone can look like differential nose/eye motion.
+    gray = cv2.warpAffine(
+        gray,
+        matrix,
+        key.gray.shape[::-1],
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+    )
+    # Match exposure on corresponding pixels, without the moving background
+    # that can bias the initial unregistered gain estimate.
+    gray = _exposure_match(key, gray)
+    expected = image_points
     settings = {"winSize": (19, 19), "maxLevel": 1}
     tracked, forward, _ = cv2.calcOpticalFlowPyrLK(
         key.gray,
@@ -236,7 +257,7 @@ def _pose_parallax(key, gray, matrix, policy):
     )
     if not valid[:2].any() or not valid[2:4].any() or valid[4:].sum() < 3:
         return False
-    offsets = tracked[:, 0] - expected
+    offsets = (tracked[:, 0] - expected) @ matrix[:, :2].T
     orbital = np.median(offsets[:4][valid[:4]], axis=0)
     nasal = np.median(offsets[4:][valid[4:]], axis=0)
     return bool(
@@ -260,11 +281,199 @@ def _rotated_pose(pose, angles):
     return replace(pose, rotation=r, yaw_deg=math.degrees(y), pitch_deg=math.degrees(x))
 
 
+_RIGID_IDS = (168, 33, 263, 50, 280, 127, 356)
+_RIGID_POINTS = np.array([reference_point(i) for i in _RIGID_IDS])
+
+
+def _lid_guard(points, corners, upper, lower, iris):
+    """Per-eye lid separation normal to the canthus line, independent of roll.
+
+    Return a working-pixel target for obstruction testing. Only anatomically
+    plausible, collapsed lid pairs exempt this eye. Unknown stays guarded.
+    """
+    left, right = points[list(corners)]
+    center = (left + right) * 0.5
+    axis = right - left
+    span = float(axis @ axis)
+    if span < 36:
+        return tuple(center)
+    basis = np.array([axis, (-axis[1], axis[0])]).T / span
+    top = (points[list(upper)] - left) @ basis
+    bottom = (points[list(lower)] - left) @ basis
+    gap = bottom[:, 1] - top[:, 1]
+    inside = np.vstack((top, bottom))
+    if not (
+        np.isfinite(inside).all()
+        and np.all((inside[:, 0] > 0.08) & (inside[:, 0] < 0.92))
+        and np.ptp(top[:, 0]) > 0.15
+        and np.ptp(bottom[:, 0]) > 0.15
+        and np.max(abs(inside[:, 1])) < 0.48
+        and gap.min() > -0.045
+    ):
+        return tuple(center)
+    if np.median(gap) < 0.105 and gap.max() < 0.15:
+        return None
+    # Never infer closure from a missing or implausible iris.
+    u, v = (points[iris] - left) @ basis
+    if 0.15 < u < 0.85 and top[1, 1] <= v <= bottom[1, 1]:
+        return tuple(points[iris])
+    return tuple(center)
+
+
+def _eyewear_observation(key):
+    """Confirm a current PnP fit independently of visible eye or mouth texture.
+
+    Project rigid points into the same x-right, y-down working pixel grid.
+    Require bilateral image evidence away from the mobile lids. No prior pose
+    or 2D transport can satisfy this check.
+    """
+    face, pose = key.geometry, key.glasses_pose
+    if pose is None or key.pose_warning or face.confidence < 0.8:
+        return None
+    dense = face.dense_landmarks
+    if dense is None or len(dense) != 478:
+        return None
+    points = dense[:, :2]
+    predicted, depth = pose.project(_RIGID_POINTS)
+    observed = points[list(_RIGID_IDS)]
+    iod = face.interocular_distance
+    error = np.linalg.norm(observed - predicted, axis=1) / iod
+    if (
+        not np.isfinite(error).all()
+        or depth.min() <= 1
+        or error[:3].max() > 0.09
+        or error[3:].max() > 0.28
+        or np.median(error[3:]) > 0.16
+    ):
+        return None
+    # Outer canthi, brows, and nose. Test spatial detail relative to contrast
+    # across the face, with an absolute floor to reject blank or noisy patches.
+    sites = [face.landmarks.get(side + "_eyebrow_center") for side in ("left", "right")]
+    if any(site is None for site in sites):
+        return None
+    sites.extend(points[[33, 263, 1]])
+    grid = _region((0.0, 0.0), (0.42 * iod, 0.24 * iod), (28, 16))
+    samples = np.asarray(sites, dtype=np.float32)[:, None, None, :] + grid
+    if (
+        not np.isfinite(samples).all()
+        or np.any(samples < 1)
+        or np.any(samples >= np.array(key.gray.shape[::-1]) - 2)
+    ):
+        return None
+    patches = _sample(key.gray, samples.reshape(-1, 28, 2)).reshape(5, 16, 28)
+    inner = patches[:, 1:-1, 1:-1]
+    lap = (
+        patches[:, :-2, 1:-1]
+        + patches[:, 2:, 1:-1]
+        + patches[:, 1:-1, :-2]
+        + patches[:, 1:-1, 2:]
+        - 4 * inner
+    )
+    contrast = patches.std(axis=(1, 2))
+    sharpness = lap.std(axis=(1, 2)) / np.maximum(contrast, 1.0)
+    resolved = (contrast >= 5.0) & (sharpness >= 0.18)
+    # A covered side must not borrow evidence from the other eye.
+    if min(contrast[2:4]) < 4.0 or resolved.sum() < 4 or np.median(sharpness) < 0.24:
+        return None
+    return (
+        _lid_guard(points, (33, 133), (160, 159, 158), (144, 145, 153), 468),
+        _lid_guard(points, (362, 263), (385, 386, 387), (380, 374, 373), 473),
+    )
+
+
+class TrackingState(StrEnum):
+    LOST = "lost"
+    REACQUIRING = "reacquiring"
+    TRACKING = "tracking"
+    UNCERTAIN = "uncertain"
+
+
+def _corroborated(previous, current, policy):
+    """Predict orbital locations from rigid motion and test current image support.
+
+    Only validates a *new* pose. No pixels, pose, or masks are copied forward.
+    All samples are float32 in working pixels. Reject out-of-image support.
+    """
+    if (
+        previous is None
+        or not 0
+        < current.captured_ns - previous.captured_ns
+        <= min(policy.max_age_seconds, 0.16) * 1e9
+    ):
+        return False
+    a, b = previous.geometry, current.geometry
+    if min(a.confidence, b.confidence) < 0.8 or max(len(a.all_bboxes), len(b.all_bboxes)) > 1:
+        return False
+    ids = list(POSE_IDS)
+    if any(g.dense_landmarks is None or len(g.dense_landmarks) != 478 for g in (a, b)):
+        return False
+    src, dst = (g.dense_landmarks[ids, :2].astype(float) for g in (a, b))
+    motion = _fit_similarity(src, dst)
+    if motion is None or not _allowable_motion(motion, a, policy)[0]:
+        return False
+    iod = b.interocular_distance
+    if np.max(np.linalg.norm(_apply(motion, src) - dst, axis=1)) > max(2.0, 0.055 * iod):
+        return False
+    # Independent bidirectional flow must predict both orbits. No chaining.
+    # Pre-register roll, scale and translation before LK. Large motions and
+    # differing exposure otherwise cause spurious forward/backward disagreement.
+    registered = cv2.warpAffine(
+        current.gray,
+        motion,
+        previous.gray.shape[::-1],
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+    )
+    gray = _exposure_match(previous, registered)
+    residual, _ = _track(previous, gray, policy)
+    if residual is None:
+        return False
+    flow = motion @ np.vstack((residual, (0.0, 0.0, 1.0)))
+    if not _allowable_motion(flow, a, policy)[0]:
+        return False
+    if np.max(np.linalg.norm(_apply(flow, src[:4]) - dst[:4], axis=1)) > max(2.0, 0.052 * iod):
+        return False
+    for side, lids in (("left", (159, 145)), ("right", (386, 374))):
+        center = np.array(a.landmarks[side + "_eye_center"])
+        brow = a.landmarks.get(side + "_eyebrow_center")
+        if brow is None:
+            return False
+        d = a.interocular_distance
+        orbit = _region((center + brow) * 0.5, (0.52 * d, 0.44 * d), (28, 22))
+        moved = _apply(motion, orbit)
+        if np.any(moved < 1) or np.any(moved >= np.array(gray.shape[::-1]) - 2):
+            return False
+        values = _sample(current.gray, moved)
+        # A flat occluder or defocused face cannot be rescued by landmarks.
+        if values.std() < 7 or values[9:18, 6:22].std() < 5:
+            return False
+        ref = _sample(previous.gray, orbit)
+
+        def aperture(face, lids=lids):
+            pts = face.dense_landmarks[list(lids), :2]
+            return np.linalg.norm(pts[0] - pts[1]) / face.interocular_distance
+
+        blink = aperture(b) < 0.55 * aperture(a)
+        if blink:
+            ref, values = ref[:9], values[:9]
+        if (
+            min(ref.std(), values.std()) < 6
+            or cv2.matchTemplate(values, ref, cv2.TM_CCOEFF_NORMED)[0, 0] < 0.80
+        ):
+            return False
+        if cv2.Laplacian(values, cv2.CV_32F).std() / values.std() < 0.115:
+            return False
+    return True
+
+
 class HybridMotionTracker:
     """Render-lane-only state. Never extends the lifetime of rejected geometry."""
 
     def __init__(self, *, smooth: bool = True) -> None:
         self.smooth = smooth
+        self._reference = None
+        self.state = TrackingState.LOST
+        self.evidence = "empty"
         self._motion = OneEuroFilter()
         self._orientation = OneEuroFilter()
         self._thumb: np.ndarray | None = None
@@ -282,13 +491,18 @@ class HybridMotionTracker:
 
     def _lost(self, frame, reason, count=0):
         self._reset_filters()
+        self._reference = None
+        self.state = TrackingState.LOST
+        self.evidence = "hard_loss"
         self._floor = frame.sequence
         return MotionDecision(_rejected(reason, count), retire_keyframe=True)
 
-    def update(self, key, frame: LiveFrame, policy: TemporalPolicy, *, revision=0):
+    def update(self, key, frame: LiveFrame, policy: TemporalPolicy, *, revision=0, eyewear=True):
         context = (frame.generation, frame.source_shape, frame.rgb.shape, revision)
         if context != self._context:
             self._context = context
+            self._reference = None
+            self.state = TrackingState.LOST
             self._thumb = None
             self._previous_ns = None
             self._floor = 0
@@ -301,11 +515,23 @@ class HybridMotionTracker:
         previous_ns = self._previous_ns
         self._thumb, self._previous_ns = thumb, frame.captured_ns
         cut = previous is not None and _scene_cut(previous, thumb)
+        if (
+            cut
+            or key is None
+            or key.geometry is None
+            or key.geometry.provider_name != "onnx_landmarker"
+        ):
+            self._reference = None
+            self.state = TrackingState.LOST
+            self._reset_filters()
+        self.evidence = "unavailable"
         if cut and (key is None or key.geometry is None):
             return self._lost(frame, "Scene cut. Waiting for fresh facial analysis.")
         if key is None:
             return MotionDecision(None)
         if key.sequence < self._floor:
+            self._reference = None
+            self.state = TrackingState.LOST
             return MotionDecision(_rejected("Waiting for fresh facial analysis."))
         if key.geometry is None or key.geometry.provider_name != "onnx_landmarker":
             self._reset_filters()
@@ -317,6 +543,7 @@ class HybridMotionTracker:
             or key.gray.shape != frame.rgb.shape[:2]
             or frame.sequence < key.sequence
             or frame.captured_ns < key.captured_ns
+            or (frame.sequence == key.sequence and frame.captured_ns != key.captured_ns)
         ):
             return self._lost(frame, "Facial analysis belongs to a different frame.")
         age = (frame.captured_ns - key.captured_ns) / 1e9
@@ -348,10 +575,37 @@ class HybridMotionTracker:
         moving, count = False, 0
         parallax = False
         exact = frame.sequence == key.sequence
+        checks = None
         if exact:
-            eye_ok, lip_ok = fresh_eyes, fresh_lips
+            checks = _eyewear_observation(key) if eyewear else None
+            eye_ok, lip_ok = checks is not None or fresh_eyes, fresh_lips
+            if not eye_ok and key.glasses_pose is not None and not key.pose_warning:
+                eye_ok = all(
+                    _fresh_detail(key.gray, r, 10.0, normalize_contrast=True) for r in eyes_regions
+                )
+            if key.glasses_pose is None or key.pose_warning:
+                self._reference = None
+                self.state = TrackingState.REACQUIRING
+                self.evidence = "no_pose"
+            elif eye_ok:
+                self.state = TrackingState.TRACKING
+                self._reference = key
+                self.evidence = "direct"
+                if checks is not None:
+                    self.evidence = "closed_lids" if None in checks else "rigid_anchors"
+            elif self.state in (TrackingState.TRACKING, TrackingState.UNCERTAIN) and _corroborated(
+                self._reference, key, policy
+            ):
+                eye_ok = True
+                self.state = TrackingState.UNCERTAIN
+                self.evidence = "motion_confirmed"
+            else:
+                self.state = TrackingState.REACQUIRING
+                self._reference = None
+                self.evidence = "unconfirmed"
         else:
-            gray = _exposure_match(key, _gray(frame.rgb))
+            raw = _gray(frame.rgb)
+            gray = _exposure_match(key, raw)
             matrix, count = _track(key, gray, policy)
             if matrix is None:
                 reason = (
@@ -375,9 +629,7 @@ class HybridMotionTracker:
             )
             lip_ok = fresh_lips and _registered_match(key.gray, gray, mouth_region, matrix, 0.88)
             parallax = (
-                eye_ok
-                and key.glasses_pose is not None
-                and _pose_parallax(key, gray, matrix, policy)
+                eye_ok and key.glasses_pose is not None and _pose_parallax(key, raw, matrix, policy)
             )
         if not eye_ok and not lip_ok:
             reason = (
@@ -391,7 +643,8 @@ class HybridMotionTracker:
         # when an intervening frame resembles the older keyframe again.
         if not lip_ok and key.sequence >= self._lip_floor:
             self._lip_floor = frame.sequence + int(exact)
-        if (not eye_ok or parallax) and key.sequence >= self._pose_floor:
+        awaiting_eye_key = key.sequence < self._pose_floor
+        if (not eye_ok or parallax) and not awaiting_eye_key:
             self._pose_floor = frame.sequence + int(exact)
         lip_ok = lip_ok and key.sequence >= self._lip_floor
         eye_ok = eye_ok and not parallax and key.sequence >= self._pose_floor
@@ -404,9 +657,18 @@ class HybridMotionTracker:
         lips = _transport_planes(key.lips, matrix) if key.lips is not None and lip_ok else None
         warning = key.lip_warning if lip_ok else "Mouth changed or is partially occluded."
         pose = self._smooth_pose(key.glasses_pose if eye_ok else None, frame.captured_ns)
+        if pose is not None and checks is not None:
+            pose = replace(pose, pupil_checks=checks)
         pose_warning = key.pose_warning
         if parallax:
             pose_warning = "Head turned outside the current pose. Refreshing landmarks."
+        elif exact and eyewear and key.pose_warning:
+            # Keep the upstream PnP rejection visible even with closed lids.
+            pose_warning = key.pose_warning
+        elif not fresh_eyes and not eye_ok:
+            pose_warning = "Eye detail insufficient on the analysis frame."
+        elif awaiting_eye_key:
+            pose_warning = "Waiting for post-loss eye landmarks."
         elif not eye_ok:
             pose_warning = "Eye alignment needs a fresh landmark estimate."
         return MotionDecision(

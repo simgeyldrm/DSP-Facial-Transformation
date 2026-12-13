@@ -6,7 +6,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from threading import Condition, Event, Lock, Thread
+from threading import Condition, Event, Lock, Thread, current_thread
 from time import monotonic, perf_counter_ns
 
 import numpy as np
@@ -32,6 +32,7 @@ from dsp_facial_studio.live_analysis import (
     TemporalPolicy,
     project_analysis,
 )
+from dsp_facial_studio.live_diagnostics import LiveTrace, reason
 from dsp_facial_studio.live_tracking import HybridMotionTracker, refresh_delay
 from dsp_facial_studio.vision.compute import InferenceStatus
 from dsp_facial_studio.vision.contracts import CANONICAL_MASK_NAMES, SegmentationMasks
@@ -118,6 +119,7 @@ class LiveResult:
     inference: InferenceStatus | None = None
     segmentation: str | None = None
     renderers: tuple[str, ...] = ()
+    gl_device: str | None = None
 
     @property
     def frame_age_ms(self) -> float:
@@ -158,7 +160,24 @@ class LiveRenderer:
     def __init__(self, *, eyewear_factory=None) -> None:
         self._zero = np.empty((0, 0), np.float32)
         self._eyewear = eyewear_factory() if eyewear_factory is not None else None
+        if hasattr(self._eyewear, "live"):
+            self._eyewear.live = True
         self.eyewear_renderer = None
+
+    @property
+    def gl_device(self):
+        return (
+            getattr(self._eyewear, "device", None)
+            if self.eyewear_renderer == "Asset OpenGL glasses"
+            else None
+        )
+
+    @property
+    def gl_failed(self):
+        return (
+            self.eyewear_renderer is not None
+            and getattr(self._eyewear, "failure", None) is not None
+        )
 
     def close(self):
         if self._eyewear is not None:
@@ -262,6 +281,8 @@ class LiveSession:
         analyzer_factory: Callable[[], LiveAnalyzer] = LiveAnalyzer,
         renderer_factory: Callable[[], LiveRenderer] = LiveRenderer,
         motion_robust: bool = False,
+        current_glasses: bool = False,
+        trace: LiveTrace | None = None,
     ) -> None:
         if type(preview_longest_side) is not int or preview_longest_side < 2:
             raise ValueError("The longest preview side must be an integer of at least 2.")
@@ -270,6 +291,8 @@ class LiveSession:
         self._source_factory, self._analyzer_factory = source_factory, analyzer_factory
         self._renderer_factory = renderer_factory
         self._motion_robust = motion_robust
+        self._current_glasses = current_glasses and motion_robust
+        self._trace = trace
         self._limit, self._recipe, self._policy = preview_longest_side, recipe, temporal_policy
         self._changed = Condition()
         self._lifecycle = Lock()
@@ -356,6 +379,19 @@ class LiveSession:
         with self._changed:
             if not run.cancel.is_set():
                 self._invalidate(run)
+                if self._trace:
+                    # Record which worker failed, never device identifiers or
+                    # arbitrary exception text from a driver or inference engine.
+                    lane = current_thread().name
+                    self._trace.mark(
+                        "failure",
+                        self._sequence,
+                        state.value,
+                        lane
+                        if lane in {"live-render", "live-analysis", "live-capture"}
+                        else "startup",
+                        type(error).__name__,
+                    )
                 run.error = f"{type(error).__name__}: {error}"
                 run.state = state
                 run.cancel.set()
@@ -439,6 +475,10 @@ class LiveSession:
             self._sequence += 1
             run.captured += 1
             run.overwrites += int(run.capture is not None)
+            if self._trace:
+                self._trace.mark(
+                    "capture", self._sequence, "overwrite" if run.capture is not None else "ready"
+                )
             run.capture = LiveFrame(run.generation, self._sequence, captured_ns, source_shape, rgb)
             self._changed.notify_all()
 
@@ -522,8 +562,29 @@ class LiveSession:
                         != (frame.generation, frame.sequence, frame.captured_ns, frame.source_shape)
                     ):
                         run.analysis_stale += 1
+                        if self._trace:
+                            self._trace.mark("rejected", frame.sequence, "stale_analysis")
                     else:
+                        if self._trace:
+                            codes = []
+                            if result.retried:
+                                codes.append("crop_recovered" if result.geometry else "crop_failed")
+                            if result.geometry_warning:
+                                codes.append("haar_fallback")
+                            if result.inference:
+                                codes.append(result.inference.primary)
+                                if result.inference.fallback:
+                                    codes.append("compute_fallback")
+                            if result.geometry is None:
+                                codes.append(result.detection_rejection or "no_face")
+                            elif result.pose_warning:
+                                codes.append(reason(result.pose_warning))
+                            elif result.glasses_pose:
+                                codes.append("pose_valid")
+                            self._trace.mark("analysis", frame.sequence, *codes)
                         if _selected_face_changed(run.analysis, result):
+                            if self._trace:
+                                self._trace.mark("invalidated", frame.sequence, "face_revision")
                             run.latest = None
                             run.face_revision += 1
                             run.state = LiveState.PENDING if result.geometry else LiveState.NO_FACE
@@ -586,6 +647,8 @@ class LiveSession:
         with self._changed:
             if run.cancel.is_set() or run.epoch != epoch:
                 return None
+            if self._trace:
+                self._trace.mark("invalidated", sequence, "hard_loss")
             run.analysis_floor = max(run.analysis_floor, sequence)
             if run.analysis is not None and run.analysis.sequence < sequence:
                 run.analysis = None
@@ -596,6 +659,39 @@ class LiveSession:
             run.last_attempt_ns = None
             self._changed.notify_all()
             return run.analysis
+
+    def _current_analysis(self, run, frame, recipe, epoch):
+        """Called with the condition held. Release it while waiting for this exact frame.
+
+        Capture keeps a single latest frame. An overdue analysis cannot be rendered
+        on a different frame. Stop, format changes and recipe edits cancel this wait.
+        """
+        if run.analyzing or run.analysis_request is not None:
+            if self._trace:
+                self._trace.mark("current", frame.sequence, "busy")
+            return None
+        run.analysis_request = (epoch, frame, recipe.needs_lips)
+        run.last_attempt_ns = frame.captured_ns
+        self._changed.notify_all()
+        ready = self._changed.wait_for(
+            lambda: (
+                run.cancel.is_set()
+                or run.epoch != epoch
+                or (run.analysis is not None and run.analysis.sequence == frame.sequence)
+            ),
+            timeout=min(0.075, self._policy.max_age_seconds),
+        )
+        if self._trace:
+            self._trace.mark(
+                "current",
+                frame.sequence,
+                "deadline"
+                if not ready
+                else "cancelled"
+                if run.cancel.is_set() or run.epoch != epoch
+                else "matched",
+            )
+        return run.analysis if ready and not run.cancel.is_set() and run.epoch == epoch else None
 
     def _render(self, run: _Run) -> None:
         renderer = None
@@ -618,18 +714,41 @@ class LiveSession:
                         self._changed.notify_all()
                         return
                     epoch, recipe = run.epoch, self._recipe
-                    revision = (epoch, run.face_revision)
+                    start = perf_counter_ns()
                     key = run.analysis if recipe.active else None
-                start = perf_counter_ns()
+                    direct = bool(
+                        self._current_glasses
+                        and recipe.active
+                        and (key is None or not key.geometry_warning)
+                    )
+                    if direct:
+                        key = self._current_analysis(run, frame, recipe, epoch)
+                        if run.cancel.is_set() or run.epoch != epoch:
+                            run.stale_renders += 1
+                            if self._trace:
+                                self._trace.mark("rejected", frame.sequence, "stale_render")
+                            continue
+                    revision = (epoch, run.face_revision)
+                tracking_start = perf_counter_ns()
                 if motion is not None and recipe.active:
-                    decision = motion.update(key, frame, self._policy, revision=revision)
+                    decision = motion.update(
+                        key,
+                        frame,
+                        self._policy,
+                        revision=revision,
+                        eyewear=bool(recipe.glasses and recipe.glasses.opacity),
+                    )
                     projection = decision.projection
+                    if self._trace and direct:
+                        self._trace.mark(
+                            "continuity", frame.sequence, motion.state.value, motion.evidence
+                        )
                     if decision.retire_keyframe:
                         key = self._retire_analysis(run, epoch, frame.sequence)
                 else:
                     projection = project_analysis(key, frame, self._policy) if key else None
                 tracked = perf_counter_ns()
-                if recipe.active:
+                if recipe.active and not direct:
                     self._queue_analysis(run, epoch, frame, recipe, key, projection)
                 rgb, support, warnings, applied = renderer.render(frame, recipe, projection)
                 if recipe.active and key is not None and key.geometry_warning:
@@ -652,9 +771,15 @@ class LiveSession:
                     if (
                         run.cancel.is_set()
                         or run.epoch != epoch
-                        or (recipe.active and _selected_face_changed(key, run.analysis))
+                        or (
+                            recipe.active
+                            and not (direct and key is None and not applied)
+                            and _selected_face_changed(key, run.analysis)
+                        )
                     ):
                         run.stale_renders += 1
+                        if self._trace:
+                            self._trace.mark("rejected", frame.sequence, "stale_render")
                         continue
                     stamp = perf_counter_ns()
                     run.latest = LiveResult(
@@ -672,7 +797,7 @@ class LiveSession:
                         projection.eyes if projection else None,
                         projection.tracked_features if projection else 0,
                         (end - start) / 1e6,
-                        (tracked - start) / 1e6,
+                        (tracked - tracking_start) / 1e6,
                         (end - tracked) / 1e6,
                         key.total_ms if key else None,
                         frame.rgb,
@@ -692,7 +817,12 @@ class LiveSession:
                             else None
                         ),
                         renderers=renderers,
+                        gl_device=getattr(renderer, "gl_device", None),
                     )
+                    if self._trace:
+                        self._trace.published(
+                            run.latest, getattr(renderer, "gl_failed", False), recipe
+                        )
                     run.state = state
                     run.published += 1
                     run.reuse += int(state == LiveState.REUSED)
@@ -728,7 +858,11 @@ def _frame_state(recipe, key, frame, projection) -> LiveState:
     if not recipe.active:
         return LiveState.BYPASS
     if key is None:
-        return LiveState.PENDING
+        return (
+            LiveState.INVALID
+            if projection is not None and not projection.valid
+            else LiveState.PENDING
+        )
     if key.geometry is None and projection.reason == "Face not detected.":
         return LiveState.NO_FACE
     if not projection.valid:

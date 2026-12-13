@@ -20,6 +20,9 @@ _FACE_TRIANGLE_IDS = (
     (10, 54, 33),
     (10, 33, 168),
     (10, 168, 263),
+    # Seal the orbital gaps so the far arm cannot project through a pupil.
+    (33, 133, 168),
+    (168, 362, 263),
     (10, 263, 284),
     (54, 127, 33),
     (284, 263, 356),
@@ -105,12 +108,17 @@ def _bridge_shadow(roi, pixels, iod, face_support, metallic):
     return shadow * face_support * (0.11 if metallic else 0.087)
 
 
-def _pupils_visible(coverage, roi, eye_corners):
+def _pupils_visible(coverage, roi, eye_corners, *, margin=0.0, checks=None):
     """Refuse placements whose opaque geometry would cross the central pupil."""
     centers = eye_corners.reshape(2, 2, 2).mean(axis=1)
-    radius = max(1.0, 0.038 * np.linalg.norm(centers[1] - centers[0]))
+    radius = max(1.0, 0.038 * np.linalg.norm(centers[1] - centers[0])) + margin
     h, w = coverage.shape
-    for cx, cy in centers - (roi[1].start, roi[0].start):
+    # Measured iris targets are already in the current image, independent
+    # of the display smoothing applied to the frame geometry.
+    for target in centers if checks is None else checks:
+        if target is None:
+            continue
+        cx, cy = np.asarray(target) - (roi[1].start, roi[0].start)
         x0, x1 = max(0, math.floor(cx - radius)), min(w, math.ceil(cx + radius) + 1)
         y0, y1 = max(0, math.floor(cy - radius)), min(h, math.ceil(cy + radius) + 1)
         if x0 >= x1 or y0 >= y1:
@@ -300,7 +308,7 @@ def render_pose_glasses(
         raster.paint_solid(xy, depth, color, rear)
     layer = raster.resolved()
     eye_corners, _ = pose.project(POSE_POINTS[:4], screen_transform)
-    if not _pupils_visible(layer[..., 3], roi, eye_corners):
+    if not _pupils_visible(layer[..., 3], roi, eye_corners, checks=pose.pupil_checks):
         return GlassesResult(
             out, alpha, None, "Glasses would obscure an eye at this view or scale."
         )

@@ -301,6 +301,44 @@ def test_recipe_change_discards_a_render_already_in_progress():
         assert session.wait_result(timeout=0) is None
 
 
+def test_live_trace_distinguishes_failures_without_recording_payloads(tmp_path):
+    from types import SimpleNamespace
+
+    from dsp_facial_studio.live_diagnostics import LiveTrace
+
+    trace = LiveTrace()
+    for i in range(4200):
+        trace.mark("capture", i, "ready")
+    result = SimpleNamespace(
+        sequence=4200,
+        state=LiveState.REUSED,
+        gl_device="Test GPU",
+        render_ms=1.0,
+        applied=("lipstick",),
+        renderers=("Lipstick DSP",),
+        warnings=(
+            "Glasses pose failed the landmark reprojection check.",
+            "Asset eyewear obstructs the eye region. Using procedural CPU glasses. "
+            "Glasses would obscure an eye.",
+            "Live ONNX geometry unavailable. Using Haar. private details",
+            "unknown private details",
+        ),
+    )
+    trace.published(result, True)
+    import json
+
+    trace.mark("paint", 4200, "both")
+    trace.mark("paint", 4201, "original")
+    saved = trace.save(tmp_path).read_text()
+    assert "private" not in saved
+    report = json.loads(saved)
+    assert len(report["tail"]) == 4096 and report["counts"]["capture"] == 4200
+    assert report["counts"]["paint.transition.both.original"] == 1
+    for code in ("gl_failure", "cpu_pupil", "gl_pupil", "pose_reprojection", "haar_fallback"):
+        assert report["counts"]["published." + code] == 1
+    assert report["opengl_device"] == "Test GPU"
+
+
 def test_healthy_reuse_and_uncertain_frame_then_recovery():
     source = ControlledSource()
     image = bgr()
