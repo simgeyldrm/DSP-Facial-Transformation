@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -119,7 +120,14 @@ class StillStudio(QWidget):
         self.open_button.setProperty("accent", True)
         self.open_button.clicked.connect(self.open_dialog)
         self.sample_button = QPushButton("Load sample")
-        self.sample_button.clicked.connect(self.load_sample)
+        portrait = sample.with_name("portrait.jpg")
+        if sample.name == "signal-chart.png" and portrait.is_file():
+            menu = QMenu(self.sample_button)
+            menu.addAction("Portrait").triggered.connect(lambda: self.load_path(portrait))
+            menu.addAction("Signal Chart").triggered.connect(self.load_sample)
+            self.sample_button.setMenu(menu)
+        else:
+            self.sample_button.clicked.connect(self.load_sample)
         self.reset_button = QPushButton("Reset all effects")
         self.reset_button.clicked.connect(self.reset_all)
         self.export_button = QPushButton("Export…")

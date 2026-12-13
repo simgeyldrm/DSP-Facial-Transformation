@@ -46,9 +46,10 @@ if TYPE_CHECKING:
 
 
 def default_sample_path() -> Path:
-    """Locate the bundled sample.jpg relative to the repository root."""
-    repo_root = Path(__file__).resolve().parents[2]
-    return repo_root / "sample.jpg"
+    """Use the signal chart as the default DSP input in the standalone distribution."""
+    root = Path(__file__).resolve().parents[2]
+    chart = root / "signal-chart.png"
+    return chart if chart.is_file() else root / "sample.jpg"
 
 
 class VerticalSliceEngine:

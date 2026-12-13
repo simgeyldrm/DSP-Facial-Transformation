@@ -1,0 +1,41 @@
+DSP Facial Studio   |   Local installation only
+
+This private copy is built for the owner using existing installed components.
+It is not cleared for public distribution. No original sample photograph,
+example results, evaluation portraits, annotations or calibration data are shipped.
+
+Portrait sample (portrait.jpg, 5340 x 3336, original JPEG)
+Portrait with black hair by himanshugunarathna, Pixabay 3080644 via Wikimedia Commons
+https://commons.wikimedia.org/wiki/File:Portrait_with_black_hair,_3080644.jpg
+CC0 1.0 Universal public domain dedication, as archived for this file
+https://creativecommons.org/publicdomain/zero/1.0/
+SHA-256 a820c5936f6f2e0ec9079cbab39a7058b8f00456b44d34d886aa5bde1c8db8a9
+No endorsement or separate model release is implied.
+
+YuNet (Shiqi Yu, 2020) uses MIT. See notices/YuNet-MIT.txt.
+MediaPipe face landmarks (Google, ONNX conversion by Yakhyokhuja Valikhujaev),
+SelfieMulticlass (Google, ONNX conversion by senty-au) and HairSegmenter
+(Google, local conversion to ONNX) retain Apache 2.0 licensing. The converted
+artifacts differ from the upstream reference graphs. See notices/model_licenses.md
+and notices/phase4f6_hair_quality.md for the pinned sources and changes.
+https://github.com/yakhyo/mediapipe-face-mesh-onnx/blob/main/LICENSE
+https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX
+https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Hair
+
+The full Apache 2.0 license and canonical face mesh source and modifications
+are included in src/dsp_facial_studio/effects/assets/face_depth.LICENSE.txt.
+Retain the license, all applicable attribution and any upstream notices.
+The converted Innerscene acetate and Poly Haven round spectacles meshes are
+CC0. See notices/phase4f6_eyewear.md. The active Black design is procedural.
+OpenCV Haar cascade XML files retain embedded notices. The signal chart and
+wave icon are programmatically drawn for the application.
+
+CPython terms are in runtime/LICENSE.txt. Installed library notices accompany
+their modules and dist-info directories in runtime/Lib/site-packages.
+Qt for Python uses separate, replaceable libraries. Before external delivery,
+review Qt and plugin module terms, include applicable license texts and provide
+corresponding library sources and relinking rights. Review the included NVIDIA
+CUDA and cuDNN SDK terms for allowed distributable binaries and required
+downstream agreements. Review the Microsoft runtime, FFmpeg codecs, model
+release notices, and application and asset rights for the intended audience.
+The local build does not authorize or perform redistribution.
