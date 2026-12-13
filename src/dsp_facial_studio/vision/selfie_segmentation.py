@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from dsp_facial_studio.core.hair_matting import color_matte, continue_strands
 from dsp_facial_studio.core.image_io import validate_image
 from dsp_facial_studio.vision.compute import DEFAULT_COMPUTE, ComputeConfig, ModelSession
 from dsp_facial_studio.vision.contracts import FaceGeometry, SegmentationMasks
@@ -213,6 +214,34 @@ def _central_part_protection(
                 _ramp(ridge, 0.004, floor) * _ramp(local, 0.13, 0.21) * _ramp(warmth, 0.004, 0.028)
             )
             core = np.maximum(core, 0.90 * adjacent * shoulder)
+            # A part can widen near the forehead. Recover the warm flanks
+            # only near the attached ridge, using a wider horizontal opening
+            # to estimate the local hair floor on both sides.
+            wide = cv2.morphologyEx(
+                local,
+                cv2.MORPH_OPEN,
+                np.ones((1, 2 * width + 1), np.uint8),
+                borderType=cv2.BORDER_REFLECT_101,
+            )
+            vicinity = cv2.dilate(
+                core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (6 * reach + 1, 2 * reach + 1))
+            )
+            vicinity = cv2.GaussianBlur(vicinity, (0, 0), reach * 0.6)
+            # Contrast relative to the hair floor also covers shaded edges.
+            contrast = (local - wide) / (local + wide + 0.04)
+            shaded = _ramp(contrast, 0.06, 0.28) * _ramp(warmth / (local + 0.04), 0.06, 0.18)
+            broad = np.maximum(
+                shaded, _ramp(local - wide, 0.025, 0.12) * _ramp(warmth, 0.015, 0.055)
+            )
+            broad *= (1 - _ramp(warmth, 0.16, 0.23)) * _ramp(local, 0.12, 0.21)
+            # At the forehead the part can fill the entire opening. Blend
+            # toward its attached skin only for warm, illuminated pixels.
+            root = (
+                _ramp(local_skin, 0.02, 0.12)
+                * _ramp(warmth, 0.035, 0.085)
+                * _ramp(local, 0.17, 0.32)
+            )
+            core = np.maximum(core, vicinity * np.maximum(broad, root))
         # Search limits are not physical edges. Keep the medial ridge intact
         # and taper peripheral response only against internal ROI boundaries.
         if adaptive:
@@ -317,7 +346,50 @@ def _fused_hair(image, probs, detail, box, guided):
         * (1 - background_guard)
         * (1 - part)
     ).astype(np.float32)
-    alpha[protected_skin] = 0
+    if guided:
+        # A coarse background decision can swallow an isolated strand.
+        # Reconsider only supported mixed pixels, never semantic skin.
+        linear = np.where(image <= 0.04045, image / 12.92, ((image + 0.055) / 1.055) ** 2.4).astype(
+            np.float32
+        )
+        local, certainty = color_matte(linear, probability)
+        evidence = np.maximum(
+            _ramp(detail, 0.06, 0.43) * _ramp(hair, 0.025, 0.20),
+            _ramp(hair, 0.23, 0.54) * _ramp(detail, 0.04, 0.14),
+        )
+        safe = (
+            (1 - _ramp(skin, 0.07, 0.20))
+            * (1 - _ramp(part, 0, 0.1))
+            * (1 - _ramp(clothes + others, 0.1, 0.4))
+        )
+        recover = local * certainty * evidence * safe * horizontal * vertical
+        # Clear colour-consistent background subpixels on the outside of
+        # soft boundaries. Do not cut highlights out of opaque hair.
+        reject = (
+            (1 - _ramp(local, 0.03, 0.28)) * certainty * safe * (1 - _ramp(probability, 0.48, 0.81))
+        )
+        alpha = np.maximum(alpha * (1 - reject), recover).astype(np.float32)
+        # A detail dropout along a lock can leave the multiclass signal
+        # intact. Restrict propagation to this disagreement, preserving
+        # detail-led wisps on the background side of a boundary.
+        support = (
+            _ramp(hair, 0.15, 0.55) * _ramp(hair - detail, 0, 0.25) * _ramp(detail, 0.015, 0.06)
+        )
+        # Mixed backgrounds (e.g. sky and clothing) can invalidate the
+        # colour line. Let strong multiclass hair support bridge short gaps
+        # unless the local mixture positively identifies background.
+        consistent = np.maximum(
+            local * np.minimum(1, 2 * certainty / (certainty + 0.5)),
+            _ramp(hair, 0.65, 0.90) * (1 - certainty * (1 - local)),
+        )
+        limit = np.minimum(consistent, 0.84) * support * safe * horizontal * vertical
+        # Keep the correction below the opaque interior and bound its
+        # gain so a nearly transparent pixel cannot become a solid fringe.
+        alpha = continue_strands(image, alpha, np.minimum(limit, 4 * alpha).astype(np.float32))
+        # Only a two-sided trimap with independent semantic support can
+        # reopen a coarse background pixel.
+        protected_background &= (certainty == 0) | (evidence == 0) | (safe == 0)
+    alpha[protected_skin | protected_background] = 0
     # Agreement plus low semantic skin is evidence that hair occludes a
     # geometric face region. The renderer can relax only those geometric guards.
     override = (

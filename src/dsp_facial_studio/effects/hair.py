@@ -5,6 +5,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from dsp_facial_studio.core.hair_matting import estimate_foreground
 from dsp_facial_studio.effects.color import linear_luminance, linear_to_srgb, srgb_to_linear
 from dsp_facial_studio.effects.contracts import TintParams, TintResult
 from dsp_facial_studio.effects.tint import (
@@ -174,7 +175,9 @@ def render_multiscale_hair_tint(
     if not active.any():
         return TintResult(output, effective, 0)
 
-    linear = srgb_to_linear(image[bounds])
+    observed = srgb_to_linear(image[bounds])
+    # Estimate optical mixing before applying anatomical limits or intensity.
+    linear = estimate_foreground(observed, hair[bounds].astype(float), _BASE_RADIUS)
     luma = linear_luminance(linear)
     weights = coverage.astype(np.float64) ** 2
     log_luma = np.log1p(luma / 0.015)
@@ -215,5 +218,8 @@ def render_multiscale_hair_tint(
     target_chroma = chroma[active] + 0.88 * (1 - 0.75 * highlight[:, None]) * chroma_shift
     tinted, compressed = _compress_hair_chroma(recolored_y, target_chroma, np.ones_like(local_y))
     alpha = effective[bounds][active, None]
-    output[bounds][active] = linear_to_srgb(linear[active] + alpha * (tinted - linear[active]))
+    # Keep the original background contribution exactly, including the
+    # residual of the constrained foreground estimate.
+    composite = observed[active] + alpha * (tinted - linear[active])
+    output[bounds][active] = linear_to_srgb(np.clip(composite, 0, 1))
     return TintResult(output, effective, compressed)
