@@ -124,3 +124,38 @@ The bounded shutdown probe used the previous redirected PowerShell launcher and
 recorded six of six ONNX sessions retired by main return and again at interpreter
 exit. It completed in 20.94 seconds with exit code 0. The historical stall was
 not reproduced, and its cause remains undetermined.
+
+## Phase 4F.15 • Soft trimap and foreground transfer
+
+The guided two-model path now estimates foreground and background colours from
+high-confidence seeds in two window sizes. A strand can cross the coarse
+background boundary only with support from both models and local RGB separation.
+A colour-line residual discounts unrelated colours. Low-contrast and one-sided
+windows retain the guided result. Warm flanks attached to the central part use
+local ridge contrast with a smooth spatial taper. The skin and mouth exclusions
+still bound the final tint.
+
+For mixed pixels, solve for foreground F in linear light from observed I, soft
+coverage a and local colour estimates F0 and B0. Minimize
+`||I - a F - (1-a) B0||² + (0.2 (1-a))² ||F - F0||²`. Constrain F to permit
+both layers in [0,1] and blend toward I when seed support is weak. The multiscale
+tone and colour transfer T acts on this foreground. Recompose as
+`I + effective_alpha (T(F) - F)`, leaving the background contribution in place.
+The effective alpha includes protection and user intensity, independently of
+the optical estimate. Background colours can vary inside a window, especially
+where hair crosses clothing and sky. Fine tips and curls can still tint unevenly.
+
+Compared with `80289c52` at 85% intensity, the frozen 448-pixel part spot went
+from 0.5334 to 0.3722 mean effective alpha. The four marked hair edges improved
+from 0.6222 to 0.6560 pooled over 3,642 pixels. The fifth portrait has no marks.
+These are spot proxies. The 30% reduction holds for one mixed scalp and hair
+spot. Whole-portrait boundary accuracy and broader scalp protection remain open.
+The controlled curl tests measure boundary F1 on known mixtures only.
+
+Local replay uses the cached CPU and CUDA predictions and the two verified
+baseline modules under ignored `results/phase4f15`. From the repository root run
+
+```powershell
+$env:PYTHONPATH = 'src;scripts;tests'
+.\.venv\Scripts\python.exe -B results/phase4f15/review.py
+```
