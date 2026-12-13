@@ -37,4 +37,4 @@ This document preserves the verified findings and approved architectural decisio
 
 - **Core Stack:** Python 3.11 x64, `uv`, NumPy (2.x preferred), SciPy, OpenCV (`opencv-python`), scikit-image (in later quality/segmentation phase), PySide6, PyQtGraph, `pytest`, Ruff, GitHub Actions.
 - **Optional Providers:** MediaPipe or ONNX Runtime strictly behind abstract geometry/segmentation provider interfaces, with a working classical CV fallback.
-- **Legacy MATLAB Files:** Remain in repository root during Phase 1; relocation to `legacy_matlab/` will only be considered after the Python application reaches a validated working state.
+- **Legacy MATLAB Files:** The files stayed at the repository root through Phase 5B. See [legacy/](../legacy/README.md) for the preserved MATLAB project.

@@ -18,8 +18,8 @@ and offscreen Qt validation.
 | Phases 4A and 4B | The existing asynchronous shell, Inspector with legacy points, partial opt-in facial-part localization, advanced aging and FR15 measurement/export. | Adds source selection, revision/provenance status, evidence export, plots and explanatory tooltips within the existing workspaces. The filters are independent of the facial effects. |
 | Phase 4C | Separate live lifecycle, paired preview, bounded delivery, and explicit camera-to-Still snapshot handoff. | The same explicit laboratory transfer applies after Still Studio accepts an in-memory source. Lab activation does not create a camera session. |
 
-[Original Gaussian](../gaussianBlur.m) · [Original aging](../ageFace.m) ·
-[Original rejuvenation](../rejuvenateFace.m) · [Original metrics](../qualityMetrics.m) ·
+[Original Gaussian](../legacy/gaussianBlur.m) · [Original aging](../legacy/ageFace.m) ·
+[Original rejuvenation](../legacy/rejuvenateFace.m) · [Original metrics](../legacy/qualityMetrics.m) ·
 [Geometry provenance](phase4b_geometry.md) · [FR15 conventions](phase4b4_quality.md) ·
 [Live architecture](phase4c_live.md)
 

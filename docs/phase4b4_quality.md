@@ -16,8 +16,8 @@ landmark alignment and learned perceptual scores. No separate verbatim grading
 specification was found. The imported `253f2be:qualityMetrics.m` comment identifies
 the same four metrics. The current original files remain preserved.
 
-The only MATLAB callers are [main.m](../main.m#L98) and
-[smokeTest.m](../smokeTest.m#L29). Main section 10 exports PNGs and prints
+The only MATLAB callers are [main.m](../legacy/main.m#L105) and
+[smokeTest.m](../legacy/smokeTest.m#L29). Main section 10 exports PNGs and prints
 `Changed%`, `PSNR(dB)`, `Face SSIM` and `Correlation` for edited cases. Effect
 and detector timings are recorded separately. The smoke test also verifies
 zero changed pixels and unit correlation for the unchanged nonconstant sample,
@@ -33,7 +33,7 @@ long side exceeds 800. The test fixture always resizes the bundled sample.
 | Face correlation | `corr2(a,b)` after `rgb2gray` on identical source-box crops. The Pearson denominator vanishes when either gray crop has zero variance. | Same centered Pearson formula, with an explicit `zero_variance` result. |
 | Optional face SSIM | `ssim(b,a)` uses toolbox defaults. Only the SSIM call is caught and converted to NaN. | Gaussian population-moment, valid-window SSIM. Explicit statuses cover missing, empty and insufficient crops. No toolbox dependency. |
 
-[Legacy metrics](../qualityMetrics.m) and [crop helper](../cropRegion.m).
+[Legacy metrics](../legacy/qualityMetrics.m) and [crop helper](../legacy/cropRegion.m).
 The English README assumes the Image Processing Toolbox for the original image
 operations. The optional `ssim` call and unguarded `corr2` are Image Processing
 Toolbox routines. `rgb2gray` is built into the MATLAB versions targeted by the
