@@ -225,7 +225,7 @@ def launcher(dest, version):
         )
 
 
-def build(dest, site):
+def build(dest, site, *, local_portrait=False):
     from dsp_facial_studio.vision.hair_segmenter import HAIR_EXPORT
     from dsp_facial_studio.vision.model_registry import MODEL_REGISTRY, verify_model_file
     from dsp_facial_studio.vision.selfie_segmentation import EXPORT
@@ -247,6 +247,11 @@ def build(dest, site):
         "portrait.jpg",
     ):
         copy(HERE / name, dest / name)
+    if local_portrait:
+        pin = (HERE / "local-portrait.sha256").read_text(encoding="ascii").split()[0]
+        if digest(ROOT / "sample.jpg") != pin:
+            raise ValueError("Unexpected local development portrait")
+        copy(ROOT / "sample.jpg", dest / "sample.jpg")
     for path in (ROOT / APP).rglob("*.py"):
         copy(path, dest / path.relative_to(ROOT))
     for filename in ("face_depth.npz", "face_depth.LICENSE.txt", "eyewear.npz"):
@@ -284,5 +289,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--profile", type=Path, required=True, help="Pinned build input, never required to launch"
     )
+    parser.add_argument("--local-portrait", action="store_true", help="Private owner build only")
     args = parser.parse_args()
-    build(args.dest.resolve(), args.profile.resolve() / "Lib/site-packages")
+    build(
+        args.dest.resolve(),
+        args.profile.resolve() / "Lib/site-packages",
+        local_portrait=args.local_portrait,
+    )

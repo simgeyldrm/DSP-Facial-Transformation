@@ -13,7 +13,9 @@ runtime available. The executable is unsigned. Use only a trusted local build.
 2. Double-click Create Desktop Shortcut.vbs once. If Windows Script Host is
    unavailable, right-click DSP Facial Studio.exe and choose Send to Desktop.
 3. Double-click DSP Facial Studio.exe or its desktop shortcut. In Still Studio,
-   choose Load sample, then Portrait or Signal Chart. Open loads your own files.
+   choose Load sample for Portrait 1 (CC0), Portrait 2 (if installed locally)
+   or Signal Chart. Keep Portrait 2 and any package containing it private.
+   Open loads your own files.
    DSP Lab starts with the chart. The camera opens only after explicit Start.
 
 Automatic mode requests CUDA when a usable NVIDIA driver and provider are

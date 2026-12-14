@@ -1,10 +1,15 @@
 DSP Facial Studio   |   Local installation only
 
 This private copy is built for the owner using existing installed components.
-It is not cleared for public distribution. No original sample photograph,
-example results, evaluation portraits, annotations or calibration data are shipped.
+It is not cleared for public distribution. No example results, evaluation
+sets, annotations or calibration data are shipped.
 
-Portrait sample (portrait.jpg, 5340 x 3336, original JPEG)
+Portrait 2 (sample.jpg, 1214 x 1295, optional local-only JPEG)
+Original development image. Redistribution rights are unresolved.
+Do not share this image or any package containing it.
+SHA-256 3b07f7f175c5f6b53e7ed5690cab6cb25efe90274781db4b5db9c50ac37e7deb
+
+Portrait 1 (portrait.jpg, 5340 x 3336, original JPEG)
 Portrait with black hair by himanshugunarathna, Pixabay 3080644 via Wikimedia Commons
 https://commons.wikimedia.org/wiki/File:Portrait_with_black_hair,_3080644.jpg
 CC0 1.0 Universal public domain dedication, as archived for this file

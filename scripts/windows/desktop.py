@@ -232,16 +232,16 @@ def launch():
         ).all():
             raise RuntimeError("DSP test chart failed")
         win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-        portrait, chart = win.still.sample_button.menu().actions()
+        actions = win.still.sample_button.menu().actions()
         samples = {}
-        portrait.trigger()
+        actions[0].trigger()
 
         def finish():
             if win.still.export_ready:
-                action = chart if samples else portrait
+                action = actions[len(samples)]
                 samples[action.text()] = [win.still._path.name, win.still.latest.native_hw]
-                if action is portrait:
-                    chart.trigger()
+                if len(samples) < len(actions):
+                    actions[len(samples)].trigger()
                     return
                 (DATA / "smoke.json").write_text(
                     json.dumps(
