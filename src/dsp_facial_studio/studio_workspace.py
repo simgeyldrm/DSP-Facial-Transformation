@@ -123,7 +123,10 @@ class StillStudio(QWidget):
         portrait = sample.with_name("portrait.jpg")
         if sample.name == "signal-chart.png" and portrait.is_file():
             menu = QMenu(self.sample_button)
-            menu.addAction("Portrait").triggered.connect(lambda: self.load_path(portrait))
+            menu.addAction("Portrait 1").triggered.connect(lambda: self.load_path(portrait))
+            original = sample.with_name("sample.jpg")
+            if original.is_file():
+                menu.addAction("Portrait 2").triggered.connect(lambda: self.load_path(original))
             menu.addAction("Signal Chart").triggered.connect(self.load_sample)
             self.sample_button.setMenu(menu)
         else:

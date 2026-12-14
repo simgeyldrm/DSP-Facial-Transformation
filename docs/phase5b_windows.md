@@ -16,7 +16,7 @@ local disk. A shortcut alone can live on a synced Desktop.
    authenticate a publisher.
 3. Double-click **Create Desktop Shortcut.vbs**, or use Windows **Send to Desktop**
    where Windows Script Host is unavailable. Start **DSP Facial Studio.exe**. Use
-   **Still Studio → Load sample** to choose **Portrait** or **Signal Chart**.
+   **Still Studio → Load sample** to choose **Portrait 1**, **Portrait 2** (local only) or **Signal Chart**.
    **Open** loads your own images. DSP Lab starts with the signal chart.
    **Start CPU.cmd** forces CPU inference and procedural CPU glasses.
 4. To upgrade, extract to a new directory, check it, remove the old shortcut and create
@@ -91,15 +91,22 @@ modification statements and applicable notices for the
 [HairSegmenter](https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Hair)
 and [canonical mesh](https://raw.githubusercontent.com/google-ai-edge/mediapipe/cad7f3ab99ebf175947e40c5252c642612aae927/LICENSE).
 The [Innerscene](https://www.innerscene.com/tools/library/3d-parts/rectangular-acetate-glasses-a635b3cb)
-and [Poly Haven](https://polyhaven.com/license) model assets are CC0. This bundle
+and [Poly Haven](https://polyhaven.com/license) model assets are CC0. The default build
 does not ship reference models, test photos, MATLAB assets or private annotations.
-The chart and icon are built from geometric primitives. The single approved photo is
+The chart and icon are built from geometric primitives. The approved CC0 photo, **Portrait 1**, is
 [Portrait with black hair](https://commons.wikimedia.org/wiki/File:Portrait_with_black_hair,_3080644.jpg)
 by himanshugunarathna (Pixabay 3080644), released under
 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The original 5340 × 3336
 JPEG is unchanged. The builder and ZIP writer check `scripts/windows/portrait.sha256`.
 The installed `NOTICES.txt` includes the source, license and digest. The packaging smoke
-test triggers both menu actions and checks their native dimensions and export readiness.
+test triggers each available menu action in order and checks native dimensions and export readiness.
+
+**Portrait 2** is the original 1214 x 1295 development JPEG. Its redistribution
+rights remain unresolved. For the owner's private installation only, add
+`--local-portrait` to the build, smoke and archive commands. The build verifies
+`scripts/windows/local-portrait.sha256` and copies the original bytes. The default
+build excludes it and the default archiver rejects packages containing it.
+Never publish the local ZIP or upload a new copy of this image.
 
 External distribution still requires a packaging review of the actual third-party
 binaries, including [Qt module licensing and relinking](https://www.qt.io/development/open-source-lgpl-obligations),
