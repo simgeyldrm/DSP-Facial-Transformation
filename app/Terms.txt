@@ -1,0 +1,116 @@
+DSP Facial Studio 0.1.0 | Windows x64
+Required Notice: Copyright 2026 Simge Yıldırım, Ada Babadağ and Efehan Yılmaz
+Original project-owned code is available under PolyForm Noncommercial License 1.0.0.
+https://polyformproject.org/licenses/noncommercial/1.0.0
+The full unmodified terms are in LICENSE. Keep this notice and the terms with copies. Commercial use outside the permitted purposes requires separate permission. Third-party rights are separate.
+Unsigned build. Verify the installer before running.
+Install only if you accept the applicable terms. You can close Setup before installing.
+
+Windows 11 x64 with .NET Framework 4.8 and a current Visual C++ x64 runtime.
+Get missing Microsoft prerequisites separately at
+https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
+
+Setup retrieves CPython 3.11.9 (PSF and included notices), Astral uv 0.13.13 (MIT or Apache 2.0), Windows wheels from PyPI, and four models. Files are SHA-256 checked. No driver is installed. The application processes images locally. Downloads disclose standard network request information to the publishers.
+https://www.python.org/downloads/release/python-3119/
+https://github.com/astral-sh/uv/tree/0.13.13
+
+Qt and PySide are dynamically loaded. Applicable LGPL, GPL or commercial terms depend on the individual components. Keep library notices. Compatible replacement and debugging are permitted under applicable LGPL terms. CPU mode omits NVIDIA wheels. Review NVIDIA CUDA and cuDNN terms before choosing the GPU profile.
+https://doc.qt.io/qt-6.12/licensing.html
+https://www.gnu.org/licenses/lgpl-3.0.html
+https://docs.nvidia.com/cuda/eula/index.html
+https://docs.nvidia.com/cudnn/reference/eula/
+
+Models
+YuNet from OpenCV Zoo (MIT)
+https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
+Google MediaPipe FaceLandmarker (Apache 2.0, yakhyo ONNX export)
+https://huggingface.co/litert-community/MediaPipe-FaceLandmarker
+https://github.com/yakhyo/mediapipe-face-mesh-onnx
+Google SelfieMulticlass (Apache 2.0, senty-au ONNX export)
+https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX
+Google HairSegmenter (Apache 2.0, converted locally to ONNX)
+https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Hair
+https://www.apache.org/licenses/LICENSE-2.0
+
+Full dependency list across both profiles and temporary conversion tools follows. See individual publisher terms, license files and third-party notices. Every wheel is obtained directly from PyPI or a verified local cache. No redistribution rights for the installed software are granted here.
+
+colorama 0.4.6  (0.03 MB)  BSD-3-Clause
+https://pypi.org/project/colorama/0.4.6/
+
+flatbuffers 25.12.19  (0.03 MB)  Apache 2.0
+https://pypi.org/project/flatbuffers/25.12.19/
+
+ml-dtypes 0.7.0  (0.46 MB)  Apache-2.0
+https://pypi.org/project/ml-dtypes/0.7.0/
+
+numpy 2.4.6  (12.61 MB)  BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0
+https://pypi.org/project/numpy/2.4.6/
+
+nvidia-cublas 13.11.0.59  (382.71 MB)  LicenseRef-NVIDIA-Proprietary
+https://pypi.org/project/nvidia-cublas/13.11.0.59/
+
+nvidia-cuda-nvrtc 13.5.79  (50.22 MB)  LicenseRef-NVIDIA-Proprietary
+https://pypi.org/project/nvidia-cuda-nvrtc/13.5.79/
+
+nvidia-cuda-runtime 13.5.76  (2.80 MB)  LicenseRef-NVIDIA-Proprietary
+https://pypi.org/project/nvidia-cuda-runtime/13.5.76/
+
+nvidia-cudnn-cu13 9.29.0.40  (408.47 MB)  NVIDIA cuDNN terms
+https://pypi.org/project/nvidia-cudnn-cu13/9.29.0.40/
+
+nvidia-cufft 12.5.0.65  (165.61 MB)  LicenseRef-NVIDIA-Proprietary
+https://pypi.org/project/nvidia-cufft/12.5.0.65/
+
+nvidia-curand 10.4.5.76  (77.15 MB)  LicenseRef-NVIDIA-Proprietary
+https://pypi.org/project/nvidia-curand/10.4.5.76/
+
+nvidia-nvjitlink 13.5.79  (42.27 MB)  LicenseRef-NVIDIA-Proprietary
+https://pypi.org/project/nvidia-nvjitlink/13.5.79/
+
+onnx 1.23.2  (7.88 MB)  Apache-2.0
+https://pypi.org/project/onnx/1.23.2/
+
+onnxruntime 1.32.0  (16.70 MB)  MIT License
+https://pypi.org/project/onnxruntime/1.32.0/
+
+onnxruntime-gpu 1.32.0  (157.76 MB)  MIT License
+https://pypi.org/project/onnxruntime-gpu/1.32.0/
+
+opencv-python 4.14.0.94  (41.17 MB)  Apache 2.0
+https://pypi.org/project/opencv-python/4.14.0.94/
+
+packaging 26.4  (0.14 MB)  Apache-2.0 OR BSD-2-Clause
+https://pypi.org/project/packaging/26.4/
+
+protobuf 7.36.2  (0.46 MB)  3-Clause BSD License
+https://pypi.org/project/protobuf/7.36.2/
+
+pyqtgraph 0.14.0  (1.92 MB)  MIT
+https://pypi.org/project/pyqtgraph/0.14.0/
+
+pyside6 6.12.1  (0.00 MB)  LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+https://pypi.org/project/pyside6/6.12.1/
+
+pyside6-addons 6.12.1  (40.54 MB)  LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+https://pypi.org/project/pyside6-addons/6.12.1/
+
+pyside6-essentials 6.12.1  (81.91 MB)  LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+https://pypi.org/project/pyside6-essentials/6.12.1/
+
+pyside6-pdf 6.12.1.140  (2.99 MB)  LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+https://pypi.org/project/pyside6-pdf/6.12.1.140/
+
+pyside6-webengine 6.12.1.140  (131.98 MB)  LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+https://pypi.org/project/pyside6-webengine/6.12.1.140/
+
+scipy 1.17.1  (36.61 MB)  BSD-3-Clause and bundled third-party notices
+https://pypi.org/project/scipy/1.17.1/
+
+shiboken6 6.12.1  (1.28 MB)  LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+https://pypi.org/project/shiboken6/6.12.1/
+
+tflite 2.18.0  (0.15 MB)  Apache License 2.0
+https://pypi.org/project/tflite/2.18.0/
+
+typing-extensions 4.16.0  (0.05 MB)  PSF-2.0
+https://pypi.org/project/typing-extensions/4.16.0/

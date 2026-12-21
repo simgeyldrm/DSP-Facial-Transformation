@@ -1,0 +1,28 @@
+DSP Facial Studio 0.1.0 | Windows x64
+Required Notice: Copyright 2026 Simge Yıldırım, Ada Babadağ and Efehan Yılmaz
+Original project-owned code is available under PolyForm Noncommercial License 1.0.0.
+https://polyformproject.org/licenses/noncommercial/1.0.0
+The full unmodified terms are in LICENSE. Keep this notice and the terms with copies. Commercial use outside the permitted purposes requires separate permission. Third-party rights are separate.
+
+# DSP Facial Studio 0.1.0 for Windows x64
+
+The notices below cover third-party material only. Third-party notices confer no endorsement or separate likeness release. Keep this folder with the matching setup file.
+
+## Included material
+
+Read NOTICES.txt and notices/eyewear.md for the three CC0 photographs, CC0 spectacles, project chart, icon and geometry credits. The Google MediaPipe canonical mesh was transformed and indexed for facial depth testing. The exact input, modification record and Apache terms are in src/dsp_facial_studio/effects/assets/face_depth.LICENSE.txt. Preserve these records. Neither the original development portrait nor the private manual is supplied.
+
+## Downloads by Setup
+
+Read Terms.txt before installing. DEPENDENCIES.md maps all 27 pinned wheels to the two installation profiles and temporary conversion step. sources.json identifies exact file origins, sizes and hashes. The notices/wheels folder contains package-specific notices, including native subcomponents and ONNX Runtime third-party credits. See notices/licenses/SOURCES.txt for standard texts.
+
+- CPython 3.11.9 Windows embedded distribution. PSF and historical notices are in notices/licenses/Python-3.11.9.txt. Setup configures a private search path. OpenSSL terms are included separately. Microsoft .NET and Visual C++ prerequisites remain system components under Microsoft terms.
+- Astral uv 0.13.13 is used temporarily. MIT text from https://raw.githubusercontent.com/astral-sh/uv/0.13.13/LICENSE-MIT is in notices/licenses/uv-MIT.txt. No uv executable is included.
+- Qt for Python 6.12 and Shiboken are loaded dynamically. The application uses Qt Core, GUI, Widgets, OpenGL and Multimedia. Different modules and plugins can carry different terms. See https://doc.qt.io/qt-6.12/licensing.html and https://download.qt.io/official_releases/QtForPython/ . Keep license notices, compatible library replacement and debugging rights under the applicable LGPL. Runtime libraries live under runtime/Lib/site-packages. The diagnostic hash check may report local replacements. The installed package version check requires compatible version metadata. This notice does not replace a corresponding-source obligation if distributing binaries.
+- PyQtGraph includes Peter Kovesi's CET colour maps, https://colorcet.com/ under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ . Setup does not change the map data. See notices/licenses/CET.txt.
+- OpenCV Haar cascade notices are in notices/Haar. OpenCV and Qt can use separate FFmpeg builds. Retain the applicable upstream notices and review codecs before redistributing any runtime.
+- NVIDIA packages are optional direct user downloads. Read the applicable CUDA and cuDNN agreements linked in DEPENDENCIES.md and the exact wheel terms. A free academic release does not confer permission to distribute the installed libraries.
+
+## Model provenance
+
+All model weights are acquired separately. YuNet is from OpenCV Zoo under MIT. The Google FaceLandmarker reference is described at https://huggingface.co/litert-community/MediaPipe-FaceLandmarker . The third-party yakhyo ONNX export differs from the Google graph. Its repository license is reproduced from https://raw.githubusercontent.com/yakhyo/mediapipe-face-mesh-onnx/main/LICENSE in notices/licenses/landmark-export.txt. The SelfieMulticlass graph is the senty-au ONNX conversion. See notices/model_licenses.md, notices/YuNet-MIT.txt and sources.json. Google HairSegmenter 512 is downloaded as LiteRT and converted locally by convert_hair_segmenter.py into an ONNX graph. Both hashes are pinned. See https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Hair and notices/licenses/Apache-2.0.txt. Preserve original credits and modification descriptions with any approved distribution.

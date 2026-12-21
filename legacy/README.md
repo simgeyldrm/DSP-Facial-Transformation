@@ -12,10 +12,8 @@ Set MATLAB's Current Folder to this directory. The original project uses Image
 Processing Toolbox. Automatic detection uses Computer Vision Toolbox.
 
 - [main.m](main.m) opens the still-image demo. Cancel the file chooser to use
-  [sample.jpg](sample.jpg). The demo writes its results under `results/`.
-- [smokeTest.m](smokeTest.m) reads the sample beside the script and writes to
-  `test_results/`. The local sample is a byte-for-byte copy of the
-  [Python fixture](../sample.jpg) so both projects retain their original paths.
+  [Portrait 01](../sample.jpg). The demo writes its results under `results/`.
+- [smokeTest.m](smokeTest.m) uses the same [Natural portrait](../sample.jpg) and a portrait-specific box.
 - [liveTryOn.m](liveTryOn.m) is the webcam demo. It requires the MATLAB Support
   Package for USB Webcams and automatic detection.
 
@@ -25,7 +23,4 @@ for this and other inherited limitations.
 
 ## Historical references
 
-The [original repository README](README.original.md) and
-[example output](example_results.png) are preserved here. The longer English
-project guide predates the branch point. Read it with
-`git show 'cf56a48^:README.txt'` from the repository root.
+The [historical README](README.original.md) describes the earlier demo. The previous portrait and its output are excluded. See [credits](../THIRD_PARTY_NOTICES).

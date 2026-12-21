@@ -120,14 +120,24 @@ class StillStudio(QWidget):
         self.open_button.setProperty("accent", True)
         self.open_button.clicked.connect(self.open_dialog)
         self.sample_button = QPushButton("Load sample")
-        portrait = sample.with_name("portrait.jpg")
-        if sample.name == "signal-chart.png" and portrait.is_file():
+        samples = sample.parent
+        if sample.name == "sample.jpg" and (samples / "app" / "signal-chart.png").is_file():
+            samples = samples / "app"
+        chart = samples / "signal-chart.png"
+        if chart.is_file() and (samples / "portrait.jpg").is_file():
+            self._sample = samples / "portrait.jpg"
             menu = QMenu(self.sample_button)
-            menu.addAction("Portrait 1").triggered.connect(lambda: self.load_path(portrait))
-            original = sample.with_name("sample.jpg")
-            if original.is_file():
-                menu.addAction("Portrait 2").triggered.connect(lambda: self.load_path(original))
-            menu.addAction("Signal Chart").triggered.connect(self.load_sample)
+            for title, filename in (
+                ("Portrait 01 \u2014 Natural", "portrait.jpg"),
+                ("Portrait 03 \u2014 Curly Hair", "curly.jpg"),
+                ("Portrait 07 \u2014 Dark Hair", "dark.jpg"),
+                ("Signal Chart", "signal-chart.png"),
+            ):
+                path = samples / filename
+                if path.is_file():
+                    action = menu.addAction(title)
+                    action.triggered.connect(lambda checked=False, p=path: self.load_path(p))
+            menu.setDefaultAction(menu.actions()[0])
             self.sample_button.setMenu(menu)
         else:
             self.sample_button.clicked.connect(self.load_sample)

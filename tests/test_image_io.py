@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +36,7 @@ def test_load_sample_image_conventions() -> None:
 
 def test_load_sample_full_resolution() -> None:
     img = load_image(SAMPLE_PATH)
-    assert img.shape == (1295, 1214, 3)
+    assert img.shape == (1440, 960, 3)
     assert img.dtype == np.float32
 
 
@@ -92,3 +94,22 @@ def test_invalid_inputs_raise() -> None:
         bgr_to_rgb(np.zeros((4, 4), dtype=np.float32))
     with pytest.raises(ValueError):
         validate_image(np.array([[1.2]], dtype=np.float32), require_unit_range=True)
+
+
+@pytest.mark.parametrize(
+    ("filename", "shape"),
+    [
+        ("portrait.jpg", (1440, 960, 3)),
+        ("curly.jpg", (683, 1024, 3)),
+        ("dark.jpg", (1440, 960, 3)),
+        ("signal-chart.png", (512, 800, 3)),
+    ],
+)
+def test_public_sample_inventory(filename, shape):
+    package = REPO_ROOT / "app"
+    sample = package / filename
+    inventory = json.loads((REPO_ROOT / "inventory.json").read_bytes())
+    assert load_image(sample).shape == shape
+    assert hashlib.sha256(sample.read_bytes()).hexdigest() == inventory[f"app/{filename}"]
+    if filename == "portrait.jpg":
+        assert sample.read_bytes() == SAMPLE_PATH.read_bytes()

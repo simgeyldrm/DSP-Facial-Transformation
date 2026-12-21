@@ -1,3 +1,5 @@
+> Historical private build only. The public online installer replaces scripts/windows. See [current instructions](INSTALL.md).
+
 # Phase 5B Windows installation
 
 This is an unsigned, private local build for Windows 11 x64. It does not install Python,

@@ -7,7 +7,7 @@ __pycache__/
 .Python
 build/
 dist/
-wheels/
+/wheels/
 
 # Testing & linting caches
 .pytest_cache/
@@ -35,3 +35,12 @@ Thumbs.db
 *.swp
 .vscode/
 .idea/
+
+/dist/
+__pycache__/
+*.pyc
+.venv/
+*.exe
+*.msi
+*.onnx
+*.tflite

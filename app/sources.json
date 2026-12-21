@@ -1,0 +1,223 @@
+{
+  "wheels": {
+    "colorama": {
+      "version": "0.4.6",
+      "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6",
+      "size": 25335,
+      "url": "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl",
+      "license": "BSD-3-Clause"
+    },
+    "flatbuffers": {
+      "version": "25.12.19",
+      "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+      "size": 26661,
+      "url": "https://files.pythonhosted.org/packages/e8/2d/d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92/flatbuffers-25.12.19-py2.py3-none-any.whl",
+      "license": "Apache 2.0"
+    },
+    "ml-dtypes": {
+      "version": "0.7.0",
+      "sha256": "15fa56d3b2b31fce16c13935ff8693f95c42620fe0f81e93d1f2cdee19425540",
+      "size": 462925,
+      "url": "https://files.pythonhosted.org/packages/16/e0/b8749babde8d45345cd9a7147f7445794958f9b4a39c9020e0695af76d4f/ml_dtypes-0.7.0-cp311-cp311-win_amd64.whl",
+      "license": "Apache-2.0"
+    },
+    "numpy": {
+      "version": "2.4.6",
+      "sha256": "1e254a00cdf42b1e4d5b3d68d33af63268d41340d8885df2ab6470f2e1500147",
+      "size": 12608406,
+      "url": "https://files.pythonhosted.org/packages/c5/31/7fc6239c12bce7e931463251cca4426c465e1876ba3cc785402ef4dd8f4e/numpy-2.4.6-cp311-cp311-win_amd64.whl",
+      "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+    },
+    "nvidia-cublas": {
+      "version": "13.11.0.59",
+      "sha256": "d588500dea1bbb55139862456cfb9d869c984ffd408a28f04351a47f19eec3b0",
+      "size": 382714188,
+      "url": "https://files.pythonhosted.org/packages/a9/c8/1cffcc871945b15f841dc38b0667cc9c47581e355765f6a334e5718bdf5f/nvidia_cublas-13.11.0.59-py3-none-win_amd64.whl",
+      "license": "LicenseRef-NVIDIA-Proprietary"
+    },
+    "nvidia-cuda-nvrtc": {
+      "version": "13.5.79",
+      "sha256": "2c0103d6359b7e4cc772545e61cc0e0c7eb2cc5c20065bd6439293f20eea969f",
+      "size": 50215425,
+      "url": "https://files.pythonhosted.org/packages/9c/ee/fe8d7ad2c5b1622f468679ac61f2d45e046c93e9c53db5a22e8049ce1a02/nvidia_cuda_nvrtc-13.5.79-py3-none-win_amd64.whl",
+      "license": "LicenseRef-NVIDIA-Proprietary"
+    },
+    "nvidia-cuda-runtime": {
+      "version": "13.5.76",
+      "sha256": "424d690b162ede9cfca058fb9f48a195d34cd67a424040a75fceb467b5caf9c8",
+      "size": 2799982,
+      "url": "https://files.pythonhosted.org/packages/37/8c/a1a67a5279c74ee8c81645b7525f20fe9a7470015d5af6c6a0146a9b6977/nvidia_cuda_runtime-13.5.76-py3-none-win_amd64.whl",
+      "license": "LicenseRef-NVIDIA-Proprietary"
+    },
+    "nvidia-cudnn-cu13": {
+      "version": "9.29.0.40",
+      "sha256": "62d58751d449331dd064c94935a8c89b39c8812b27c10b793e1c457f7a87b0c5",
+      "size": 408467699,
+      "url": "https://files.pythonhosted.org/packages/72/1f/be49a32a69014d8fb1d11542928deb9bb23c187c8164a3b4d091d33986a4/nvidia_cudnn_cu13-9.29.0.40-py3-none-win_amd64.whl",
+      "license": "NVIDIA cuDNN terms"
+    },
+    "nvidia-cufft": {
+      "version": "12.5.0.65",
+      "sha256": "4c14de5c90208d5d50c1e2edaa2be6777d9bc7938974a55add94606c0ce20ef7",
+      "size": 165610015,
+      "url": "https://files.pythonhosted.org/packages/29/cc/bcf51cdb1086e551c63af58ec0cd2d2bdf97c1e7319f7f751ef7cd028375/nvidia_cufft-12.5.0.65-py3-none-win_amd64.whl",
+      "license": "LicenseRef-NVIDIA-Proprietary"
+    },
+    "nvidia-curand": {
+      "version": "10.4.5.76",
+      "sha256": "8f74e097b9e3670f5caebf6fe244e89966bbbfb8c1b622da87f0be1b5e9adf1a",
+      "size": 77153122,
+      "url": "https://files.pythonhosted.org/packages/49/96/71bef818c70455998976d4d45e1d270e1d231e65fa849c681564600ec2fd/nvidia_curand-10.4.5.76-py3-none-win_amd64.whl",
+      "license": "LicenseRef-NVIDIA-Proprietary"
+    },
+    "nvidia-nvjitlink": {
+      "version": "13.5.79",
+      "sha256": "999db16f69b485ca0ce1c81fbdd28a308137662d8f6585790ab75b49510c83b8",
+      "size": 42267627,
+      "url": "https://files.pythonhosted.org/packages/8c/e0/386cbba6ed9cf24475c44c4e85275c5e3c07fdc7a398c5dc6468cacadb39/nvidia_nvjitlink-13.5.79-py3-none-win_amd64.whl",
+      "license": "LicenseRef-NVIDIA-Proprietary"
+    },
+    "onnx": {
+      "version": "1.23.2",
+      "sha256": "a40265d62b7a614041593e11370d316880f9628eb5a0d49d9028c9c0e7f1cc08",
+      "size": 7875390,
+      "url": "https://files.pythonhosted.org/packages/81/0d/3aaf8f1fea3430282bd65acb3808d80fbdfeb90f20cfecb4072604e37ca6/onnx-1.23.2-cp311-cp311-win_amd64.whl",
+      "license": "Apache-2.0"
+    },
+    "onnxruntime": {
+      "version": "1.32.0",
+      "sha256": "d7e0c45cc5f456ad7805e6dd256a7662736cda9c2fd17becae194eb3c2f6df72",
+      "size": 16695880,
+      "url": "https://files.pythonhosted.org/packages/07/ff/c797464da311c580ec477077a5c65d7841599a46c35392b5978c0a5ae9a4/onnxruntime-1.32.0-cp311-cp311-win_amd64.whl",
+      "license": "MIT License"
+    },
+    "onnxruntime-gpu": {
+      "version": "1.32.0",
+      "sha256": "eb141a4b6f49f76af1d0a7bcbc3ef7d55b63a8bcdb6ed0816765e1c20449a5f5",
+      "size": 157763810,
+      "url": "https://files.pythonhosted.org/packages/0d/eb/a133a6be3066f7ab659a4d4aec6a4a362e53379de91e08bb7b6d697600b1/onnxruntime_gpu-1.32.0-cp311-cp311-win_amd64.whl",
+      "license": "MIT License"
+    },
+    "opencv-python": {
+      "version": "4.14.0.94",
+      "sha256": "ace53616cdffc9643e17e075397b493e607c427d388c7508798ef7ad2ed577cc",
+      "size": 41166165,
+      "url": "https://files.pythonhosted.org/packages/08/f0/ebf59732b54b4dd8a9e23f3b453ad73e11ec2230faf25ff4b1befa191ce0/opencv_python-4.14.0.94-cp37-abi3-win_amd64.whl",
+      "license": "Apache 2.0"
+    },
+    "packaging": {
+      "version": "26.4",
+      "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+      "size": 140049,
+      "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+      "license": "Apache-2.0 OR BSD-2-Clause"
+    },
+    "protobuf": {
+      "version": "7.36.2",
+      "sha256": "a300819d441e078a5608c0d3c709796bb548136058fda017ae51d425b44fd353",
+      "size": 456514,
+      "url": "https://files.pythonhosted.org/packages/8a/55/b77bda4e5e5f5971fb51b07663694690e9afdb9402136c16a522bd621cad/protobuf-7.36.2-cp310-abi3-win_amd64.whl",
+      "license": "3-Clause BSD License"
+    },
+    "pyqtgraph": {
+      "version": "0.14.0",
+      "sha256": "7abb7c3e17362add64f8711b474dffac5e7b0e9245abdf992e9a44119b7aa4f5",
+      "size": 1924755,
+      "url": "https://files.pythonhosted.org/packages/32/36/4c242f81fdcbfa4fb62a5645f6af79191f4097a0577bd5460c24f19cc4ef/pyqtgraph-0.14.0-py3-none-any.whl",
+      "license": "MIT"
+    },
+    "pyside6": {
+      "version": "6.12.1",
+      "sha256": "16e83d63c1d859e028c0073459119afeed041fd37d6d3bd04915460e1bdfedc6",
+      "size": 3641,
+      "url": "https://files.pythonhosted.org/packages/82/1f/fba083bb3863b45492da1a639313bf2c50136fab08e7cfdc9597fa48fc3d/pyside6-6.12.1-cp310-abi3-win_amd64.whl",
+      "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+    },
+    "pyside6-addons": {
+      "version": "6.12.1",
+      "sha256": "14c5264550e47d0a0647cee989bb1568021c37c8cec976c39a492a14e9ca2bb7",
+      "size": 40544147,
+      "url": "https://files.pythonhosted.org/packages/0a/26/fcf4afdbba5c9594b3dab24891363561ef1aafbcbd966914ab834923315e/pyside6_addons-6.12.1-cp310-abi3-win_amd64.whl",
+      "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+    },
+    "pyside6-essentials": {
+      "version": "6.12.1",
+      "sha256": "b5b31abbf2d5c64e8b756d81b198744ef62b0a3c47f0e33ca87523fdd369a9ea",
+      "size": 81906382,
+      "url": "https://files.pythonhosted.org/packages/6f/f0/8db372b4730d9a847edd7c1007f23a468e5ee529a322a2e7d26fc788186f/pyside6_essentials-6.12.1-cp310-abi3-win_amd64.whl",
+      "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+    },
+    "pyside6-pdf": {
+      "version": "6.12.1.140",
+      "sha256": "e52e2bdac52639e09ad5067ef7b1e91f3a1dc992107658e1f500ff2b35bd4f75",
+      "size": 2988697,
+      "url": "https://files.pythonhosted.org/packages/b3/f1/51187623a8d9d226e720f44577cca2319a02dbee69677275c863185b7dde/pyside6_pdf-6.12.1.140-cp310-abi3-win_amd64.whl",
+      "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+    },
+    "pyside6-webengine": {
+      "version": "6.12.1.140",
+      "sha256": "53e48784eb270d75e2f6551bcb7285a9774f2a645c75d9be1f001d45caea65b6",
+      "size": 131976157,
+      "url": "https://files.pythonhosted.org/packages/ee/09/342258fc4f1aa13ac3e7052a83d5ad92fdc2bbbceca6a7f47963efee08f8/pyside6_webengine-6.12.1.140-cp310-abi3-win_amd64.whl",
+      "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+    },
+    "scipy": {
+      "version": "1.17.1",
+      "sha256": "d30e57c72013c2a4fe441c2fcb8e77b14e152ad48b5464858e07e2ad9fbfceff",
+      "size": 36607512,
+      "url": "https://files.pythonhosted.org/packages/95/da/0d1df507cf574b3f224ccc3d45244c9a1d732c81dcb26b1e8a766ae271a8/scipy-1.17.1-cp311-cp311-win_amd64.whl",
+      "license": "BSD-3-Clause and bundled third-party notices"
+    },
+    "shiboken6": {
+      "version": "6.12.1",
+      "sha256": "2f1946526681a6b18c5cb9bc3dd40c30d1eb1e074d5ae092ab05ecdd9b50b8ff",
+      "size": 1284082,
+      "url": "https://files.pythonhosted.org/packages/d7/6e/afda9ab9c5a148af65ac154815b1a857407e35c3b9a629bf08bceb308ff2/shiboken6-6.12.1-cp310-abi3-win_amd64.whl",
+      "license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+    },
+    "tflite": {
+      "version": "2.18.0",
+      "sha256": "a49a4316530377c597bb272176c12d5d3c4453640118b068c93a8c3cc6c5c2c1",
+      "size": 153155,
+      "url": "https://files.pythonhosted.org/packages/db/9b/f35d52989cb458a911f1ed4164b37dcf6559237b73c962c09ed0b6cecd4f/tflite-2.18.0-py2.py3-none-any.whl",
+      "license": "Apache License 2.0"
+    },
+    "typing-extensions": {
+      "version": "4.16.0",
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+      "size": 45571,
+      "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+      "license": "PSF-2.0"
+    }
+  },
+  "models": {
+    "face_detection_yunet_2023mar.onnx": {
+      "url": "https://media.githubusercontent.com/media/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "size": 232589,
+      "license": "MIT License"
+    },
+    "face_landmarker_Nx3x256x256.onnx": {
+      "url": "https://github.com/yakhyo/mediapipe-face-mesh-onnx/releases/download/weights/face_landmarker_Nx3x256x256.onnx",
+      "sha256": "111795f8703cdeb6d0c68a9f3cc966a0f23f8786bb00f4577a11f461fc4276ac",
+      "size": 4864717,
+      "license": "Apache License 2.0"
+    },
+    "selfie_multiclass_256x256.onnx": {
+      "url": "https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX/resolve/6db8421a7150ac20558f2c24675078eb3a1a04d0/onnx/model.onnx",
+      "sha256": "35ec1ecd9ee7f85073c99c00020b7f6751b69506eeacf683bc8665f6117f85b0",
+      "size": 16454560,
+      "license": "Apache License 2.0"
+    },
+    "hair_segmenter_512.tflite": {
+      "url": "https://storage.googleapis.com/mediapipe-models/image_segmenter/hair_segmenter/float32/1/hair_segmenter.tflite",
+      "sha256": "2628cf3ce5f695f604cbea2841e00befcaa3624bf80caf3664bef2656d59bf84",
+      "size": 781618,
+      "license": "Apache License 2.0"
+    }
+  },
+  "hair": {
+    "filename": "hair_segmenter_512.onnx",
+    "sha256": "b020ed63cff303d8335dd3bb74f274a980cd3f5dee5903775cf44f81936faf21"
+  }
+}
