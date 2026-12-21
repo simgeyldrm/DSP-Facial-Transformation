@@ -209,7 +209,7 @@ def grid_row(result: InspectionResult, provider_label: str) -> np.ndarray:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path, default=Path("sample.jpg"))
+    parser.add_argument("--image", type=Path, default=Path("sample.png"))
     parser.add_argument("--output-dir", type=Path, default=Path("results/phase2-visual"))
     parser.add_argument("--max-dimension", type=int, default=800)
     parser.add_argument("--annotations", type=Path)

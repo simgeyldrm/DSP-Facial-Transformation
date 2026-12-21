@@ -27,7 +27,7 @@ from dsp_facial_studio.vision.contracts import CANONICAL_MASK_NAMES, Segmentatio
 from dsp_facial_studio.vision.model_registry import MODEL_REGISTRY, ensure_model_file
 
 SCALES = SkinScales(1.0, 3.0)
-SAMPLE = Path(__file__).resolve().parents[1] / "sample.jpg"
+SAMPLE = Path(__file__).resolve().parents[1] / "sample.png"
 
 
 def mask_set(shape, **edits):

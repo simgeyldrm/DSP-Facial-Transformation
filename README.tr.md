@@ -1,26 +1,26 @@
 # DSP Facial Studio
 
-[English](README.md) · [Windows kurulumu](docs/INSTALL.md) · [PDF kılavuz](docs/Kullanim-Kilavuzu.pdf) · [Word kılavuz](docs/Kullanim-Kilavuzu.docx)
+**[Windows için indir](https://github.com/simgeyldrm/DSP-Facial-Transformation/releases/download/v0.1.0/DSP-Facial-Studio-Setup-0.1.0.exe)** · **[Türkçe Kullanım Kılavuzu](https://github.com/simgeyldrm/DSP-Facial-Transformation/releases/download/v0.1.0/DSP-Facial-Studio-0.1.0-TR.pdf)** · **[Akademik Ön Sürüm](https://github.com/simgeyldrm/DSP-Facial-Transformation/releases/tag/v0.1.0)** · **[Lisans](LICENSE)**
+
+[English](README.md) · [Türkçe](README.tr.md) · [Windows kurulumu](docs/INSTALL.md) · [PDF kılavuz](docs/Kullanim-Kilavuzu.pdf) · [Word kılavuz](docs/Kullanim-Kilavuzu.docx)
 
 **Windows x64 · 0.1.0 sürüm adayı · EEE 321 Sayısal İşaret İşleme**
 
 Simge Yıldırım, Ada Babadağ ve Efehan Yılmaz tarafından geliştirilen bu masaüstü uygulamasında bir yüz görüntüsünün rengini, dokusunu ve geometrisini değiştirebilir, ardından farkı frekans alanında inceleyebilirsiniz. Görüntüler bilgisayarınızda işlenir.
 
-**Portrait 07** · Özgün → Bal sarısı → Bakır → Altın çerçeve
+**Portrait 01 — Natural** · Özgün → Bal sarısı → Bakır → Altın çerçeve
 
-![Koyu saç](docs/images/showcase-07.png)
+![Portrait 01 — Natural](docs/images/showcase-01.png)
 
-Her panel aynı özgün görüntüden üretilmiştir. Still Studio sonuçları kırpılmıştır. Etkiler üst üste uygulanmamıştır.
+Üç örnek portre de **yapay zekâ ile yalnızca metinden üretilmiştir**. Düzenlenen her kare uygulamanın ayrı bir işlem sonucudur. [Kaynak ve kullanım koşulları](app/SYNTHETIC-SAMPLES.md)
 
-### Diğer örnekler
+**Portrait 03 — Curly · Özgün, bakır, gümüş ve siyah çerçeve**
 
-**Portrait 01 · Doğal**
+![Portrait 03](docs/images/showcase-03.png)
 
-![Doğal](docs/images/showcase-01.png)
+**Portrait 07 — Dark · Özgün, makyaj, ifade ve altın çerçeve**
 
-**Portrait 03 · Kıvırcık saç**
-
-![Kıvırcık saç](docs/images/showcase-03.png)
+![Portrait 07](docs/images/showcase-07.png)
 
 [Görsel kaynakları](docs/FIGURES.md) · İlk seçenek Natural’dır. Filtre deneylerinde Signal Chart seçeneğini kullanın.
 

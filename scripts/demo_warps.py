@@ -311,7 +311,7 @@ def main() -> int:
         parser.error("Select a new output directory to preserve earlier results.")
     cv2.setNumThreads(1)
     cv2.setRNGSeed(0)
-    image = load_image("sample.jpg", max_dimension=800)
+    image = load_image("sample.png", max_dimension=800)
     with ClassicalHaarGeometryProvider() as provider:
         geometry = provider.detect(image)
     if geometry is None:
@@ -340,7 +340,7 @@ def main() -> int:
     synthetic_dir = args.output_dir / "synthetic"
     synthetic_dir.mkdir()
     report = {
-        "image": "sample.jpg",
+        "image": "sample.png",
         "image_shape_hwc": image.shape,
         "provider": geometry.provider_name,
         "logical_cpus": os.cpu_count(),

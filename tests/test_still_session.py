@@ -18,7 +18,7 @@ from dsp_facial_studio.vision.contracts import CANONICAL_MASK_NAMES, Segmentatio
 from dsp_facial_studio.vision.model_registry import MODEL_REGISTRY, ensure_model_file
 from dsp_facial_studio.vision.onnx_provider import OptionalProviderUnavailableError
 
-SAMPLE = Path(__file__).resolve().parents[1] / "sample.jpg"
+SAMPLE = Path(__file__).resolve().parents[1] / "sample.png"
 BLACK = "glasses.black-frame"
 
 

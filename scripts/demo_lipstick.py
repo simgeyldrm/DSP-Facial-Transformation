@@ -139,7 +139,7 @@ def zoom_grid(views: list[tuple[str, np.ndarray]], mask: np.ndarray, chin_y: flo
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path, default=Path("sample.jpg"))
+    parser.add_argument("--image", type=Path, default=Path("sample.png"))
     parser.add_argument("--output-dir", type=Path, default=Path("results/phase3-batch1-lipstick"))
     parser.add_argument("--provider", choices=("haar", "manual", "onnx"), default="haar")
     parser.add_argument("--manual-box", nargs=4, type=float, metavar=("X", "Y", "W", "H"))

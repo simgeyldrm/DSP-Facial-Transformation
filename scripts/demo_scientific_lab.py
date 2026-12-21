@@ -85,7 +85,7 @@ def cpu(output, limit, iterations, memory):
     with StillImageSession(max_dimension=limit) as session:
         session.load(desktop.default_sample_path())
         rendered = session.render(recipes()["complete"])
-        snapshot = session.scientific_snapshot(rendered, source_id=1, revision=1, name="sample.jpg")
+        snapshot = session.scientific_snapshot(rendered, source_id=1, revision=1, name="sample.png")
     image = snapshot.original
     a = compute_fft2(image)
     b = compute_fft2(rendered.image)

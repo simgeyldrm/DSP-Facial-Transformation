@@ -148,7 +148,7 @@ def main():
     args = parser.parse_args()
     cv2.setNumThreads(1)
     out = args.output
-    source_paths = [Path("sample.jpg"), *sorted((out / "hair-set").glob("*.jpg"))]
+    source_paths = [Path("sample.png"), *sorted((out / "hair-set").glob("*.jpg"))]
     inputs = [load_image(path, max_dimension=640) for path in source_paths]
     # The public full-body example is cropped from source-only inspection.
     for i, path in enumerate(source_paths):

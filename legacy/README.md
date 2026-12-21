@@ -12,8 +12,8 @@ Set MATLAB's Current Folder to this directory. The original project uses Image
 Processing Toolbox. Automatic detection uses Computer Vision Toolbox.
 
 - [main.m](main.m) opens the still-image demo. Cancel the file chooser to use
-  [Portrait 01](../sample.jpg). The demo writes its results under `results/`.
-- [smokeTest.m](smokeTest.m) uses the same [Natural portrait](../sample.jpg) and a portrait-specific box.
+  [AI-generated Portrait 01](../sample.png). The demo writes its results under `results/`.
+- [smokeTest.m](smokeTest.m) uses the same [Natural portrait](../sample.png) and a portrait-specific box.
 - [liveTryOn.m](liveTryOn.m) is the webcam demo. It requires the MATLAB Support
   Package for USB Webcams and automatic detection.
 

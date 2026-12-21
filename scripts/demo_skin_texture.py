@@ -383,7 +383,7 @@ def main():
         parser.error("Use a new output directory and at least 100 warm iterations.")
     cv2.setNumThreads(1)
     cv2.setRNGSeed(0)
-    image = load_image("sample.jpg", max_dimension=800)
+    image = load_image("sample.png", max_dimension=800)
     with ClassicalHaarGeometryProvider() as provider:
         face = provider.detect(image)
     if face is None:
@@ -398,7 +398,7 @@ def main():
     write_png(args.output_dir / "original.png", rgb8(image))
     write_layers(args.output_dir, prepared)
     report = {
-        "image": "sample.jpg",
+        "image": "sample.png",
         "image_shape_hwc": image.shape,
         "provider": face.provider_name,
         "processor": platform.processor(),

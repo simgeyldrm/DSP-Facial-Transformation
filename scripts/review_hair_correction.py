@@ -239,7 +239,7 @@ def main():
             strict=True,
         )
     )
-    paths = [Path("sample.jpg"), *sorted((args.fixtures / "hair-set").glob("*.jpg"))]
+    paths = [Path("sample.png"), *sorted((args.fixtures / "hair-set").glob("*.jpg"))]
     for path in paths:
         name = path.stem
         assert sha256_file(path) == previous["cases"][name]["sha256"]

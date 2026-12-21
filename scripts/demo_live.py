@@ -350,7 +350,7 @@ def main():
         "cases": {},
     }
     for limit in (480, 640):
-        rgb = load_image("sample.jpg", max_dimension=limit)
+        rgb = load_image("sample.png", max_dimension=limit)
         rgb.setflags(write=False)
         if limit == 480:
             report["visuals"] = write_visuals(args.output_dir, rgb)

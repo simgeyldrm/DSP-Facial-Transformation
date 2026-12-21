@@ -147,7 +147,7 @@ def test_surprise_does_not_assume_visible_oral_content(portrait):
 
 @pytest.mark.parametrize("provider_id", ["haar", "manual", "onnx"])
 def test_bundled_provider_compatibility(provider_id):
-    image = load_image(ROOT / "sample.jpg", max_dimension=480)
+    image = load_image(ROOT / "sample.png", max_dimension=480)
     if provider_id == "haar":
         provider = ClassicalHaarGeometryProvider()
     elif provider_id == "manual":

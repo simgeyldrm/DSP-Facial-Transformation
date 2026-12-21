@@ -98,7 +98,7 @@ def guard_deltas(image, pose, settings, rendered):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path, default=Path("sample.jpg"))
+    parser.add_argument("--image", type=Path, default=Path("sample.png"))
     parser.add_argument("--before", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("results/phase4f2-realism"))
     args = parser.parse_args()

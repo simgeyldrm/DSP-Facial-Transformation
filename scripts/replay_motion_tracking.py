@@ -303,7 +303,7 @@ def save_comparison(path, images, comparison):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path, default=Path("sample.jpg"))
+    parser.add_argument("--image", type=Path, default=Path("sample.png"))
     parser.add_argument("--output", type=Path, default=Path("results/phase4f3"))
     parser.add_argument("--prior-filter", type=Path)
     args = parser.parse_args()

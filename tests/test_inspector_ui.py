@@ -22,7 +22,7 @@ from dsp_facial_studio.vision.model_registry import ModelIntegrityError
 from dsp_facial_studio.vision.onnx_provider import OptionalProviderUnavailableError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_PATH = REPO_ROOT / "sample.jpg"
+SAMPLE_PATH = REPO_ROOT / "sample.png"
 
 
 @pytest.mark.parametrize("opacity", [-0.2, 0.0, 0.19, 0.55, 1.0, 1.2])

@@ -174,7 +174,7 @@ def test_largest_face_change_or_new_scene_cannot_reuse_competing_face(snapshot):
 
 @pytest.mark.parametrize("kind", ["haar", "manual", "onnx"])
 def test_focused_lips_are_identical_to_full_segmentation_on_bundle(kind):
-    rgb = load_image(ROOT / "sample.jpg", max_dimension=480)
+    rgb = load_image(ROOT / "sample.png", max_dimension=480)
     if kind == "haar":
         provider = ClassicalHaarGeometryProvider()
     elif kind == "manual":

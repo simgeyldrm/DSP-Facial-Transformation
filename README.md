@@ -1,26 +1,26 @@
 # DSP Facial Studio
 
-[Türkçe](README.tr.md) · [Windows setup](docs/INSTALL.md) · [Türkçe kılavuz](docs/Kullanim-Kilavuzu.pdf) · [Release notes](RELEASE_NOTES.md)
+**[Download for Windows](https://github.com/simgeyldrm/DSP-Facial-Transformation/releases/download/v0.1.0/DSP-Facial-Studio-Setup-0.1.0.exe)** · **[Turkish User Manual](https://github.com/simgeyldrm/DSP-Facial-Transformation/releases/download/v0.1.0/DSP-Facial-Studio-0.1.0-TR.pdf)** · **[Academic Preview Release](https://github.com/simgeyldrm/DSP-Facial-Transformation/releases/tag/v0.1.0)** · **[License](LICENSE)**
+
+[English](README.md) · [Türkçe](README.tr.md) · [Windows setup](docs/INSTALL.md) · [Türkçe kılavuz](docs/Kullanim-Kilavuzu.pdf) · [Release notes](RELEASE_NOTES.md)
 
 **Windows x64 · v0.1.0 candidate · EEE 321 Digital Signal Processing**
 
 Simge Yıldırım, Ada Babadağ and Efehan Yılmaz developed DSP Facial Studio to explore how a local change to colour, shape or texture affects an image. Start with a portrait, edit one feature and examine the resulting signal in the spatial and frequency domains. All image processing runs locally.
 
-**Portrait 07** · Original → Honey Blonde → Copper → Gold Frame
+**Portrait 01 — Natural** · Original → Honey Blonde → Copper → Gold Frame
 
-![Dark Hair](docs/images/showcase-07.png)
+![Portrait 01 — Natural](docs/images/showcase-01.png)
 
-Each panel starts from the same image. These are cropped Still Studio outputs, not cumulative edits.
+All three sample portraits are **AI-generated from text**. Each edited panel is a separate result from the application. [Provenance and terms](app/SYNTHETIC-SAMPLES.md)
 
-### More sample results
+**Portrait 03 — Curly · Original, Copper, Silver and Black Frame**
 
-**Portrait 01 · Natural**
+![Portrait 03](docs/images/showcase-03.png)
 
-![Natural](docs/images/showcase-01.png)
+**Portrait 07 — Dark · Original, makeup, smile and eye enlargement, Gold Frame**
 
-**Portrait 03 · Curly Hair**
-
-![Curly Hair](docs/images/showcase-03.png)
+![Portrait 07](docs/images/showcase-07.png)
 
 [Sample credits](docs/FIGURES.md) · The first menu item is Natural. Use Signal Chart for filter experiments.
 

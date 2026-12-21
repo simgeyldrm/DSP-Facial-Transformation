@@ -2,7 +2,7 @@
 
 The owners approved public publication. This snapshot is prepared for review. The authoritative text for original project-owned code is the byte-for-byte [PolyForm Noncommercial 1.0.0](../LICENSE) file from the [official 1.0.0 tag](https://github.com/polyformproject/polyform-licenses/blob/1.0.0/PolyForm-Noncommercial-1.0.0.md). Its SHA-256 is `c0ea4a896d2c8c394b29f9427589996db826cd501c512279ff0ed3ef48fabbe5`. Attribution appears separately in [AUTHORS.md](../AUTHORS.md). The authors’ notice must travel with copies. Include the license text or its official URL. The text defines permitted purposes, including specified organizations. Use that definition when considering commercial permission. This is a source-available, noncommercial license.
 
-See [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES) for the assets and [figure credits](FIGURES.md) for the screenshots. CC0 covers copyright. No model release or endorsement is implied. The project-owned MATLAB examples are in legacy/ and excluded from Setup. The old development image and its derivatives are omitted entirely.
+See [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES) for the assets and [figure credits](FIGURES.md) for the screenshots. [Portrait provenance](../app/SYNTHETIC-SAMPLES.md) describes the AI-generated examples and their terms. These portraits are not CC0 photographs. The project-owned MATLAB examples are in legacy/ and excluded from Setup. The old development image and its derivatives are omitted entirely.
 
 ## Scope of this source and setup pair
 

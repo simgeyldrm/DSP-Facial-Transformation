@@ -35,7 +35,7 @@ from dsp_facial_studio.vision.onnx_provider import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_PATH = REPO_ROOT / "sample.jpg"
+SAMPLE_PATH = REPO_ROOT / "sample.png"
 
 
 def test_bbox_clipping_and_edge_of_image_face() -> None:

@@ -87,7 +87,7 @@ def main():
     renderer = OpenGLEyewear(surface)
     setup_ms = (perf_counter_ns() - start) / 1e6
     metrics = {"renderer": renderer.renderer, "gl_context_and_static_upload_ms": setup_ms}
-    sample = source_image(Path("sample.jpg"))
+    sample = source_image(Path("sample.png"))
     provider = OnnxFaceLandmarkerProvider()
     segmenter = HybridHairSegmentationProvider()
     try:
@@ -109,7 +109,7 @@ def main():
         metrics["benchmarks"] = benchmarks
         metrics["cases"] = {}
         rows = []
-        for path in [Path("sample.jpg"), *sorted((args.fixtures / "hair-set").glob("*.jpg"))]:
+        for path in [Path("sample.png"), *sorted((args.fixtures / "hair-set").glob("*.jpg"))]:
             image = source_image(path)
             geometry = provider.detect(image)
             pose = fit_geometry_pose(geometry)[0] if geometry is not None else None

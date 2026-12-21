@@ -17,7 +17,7 @@ from dsp_facial_studio.vision import (
     is_onnx_available,
 )
 
-SAMPLE = Path(__file__).resolve().parents[1] / "sample.jpg"
+SAMPLE = Path(__file__).resolve().parents[1] / "sample.png"
 
 
 @pytest.mark.parametrize("provider_name", ["haar", "manual", "onnx"])

@@ -93,7 +93,7 @@ def save_sheet(path, source, raw, effective, prior, before, after):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sample", type=Path, default=Path("sample.jpg"))
+    parser.add_argument("--sample", type=Path, default=Path("sample.png"))
     parser.add_argument("--before", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("results/phase4f1-refinement"))
     parser.add_argument("--max-dimension", type=int, default=480)

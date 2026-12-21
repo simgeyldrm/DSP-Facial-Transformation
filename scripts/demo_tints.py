@@ -162,7 +162,7 @@ def render_comparison(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path, default=Path("sample.jpg"))
+    parser.add_argument("--image", type=Path, default=Path("sample.png"))
     parser.add_argument("--output-dir", type=Path, default=Path("results/phase3-batch2-tints"))
     parser.add_argument("--iterations", type=int, default=100)
     args = parser.parse_args()

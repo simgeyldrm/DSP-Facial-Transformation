@@ -11,7 +11,7 @@ import pytest
 from dsp_facial_studio.app import VerticalSliceEngine, create_main_window, main
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_PATH = REPO_ROOT / "sample.jpg"
+SAMPLE_PATH = REPO_ROOT / "sample.png"
 
 
 def test_vertical_slice_engine_on_sample() -> None:

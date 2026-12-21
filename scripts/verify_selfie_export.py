@@ -31,7 +31,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference-python", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path, default=Path("models"))
-    parser.add_argument("--sample", type=Path, default=Path("sample.jpg"))
+    parser.add_argument("--sample", type=Path, default=Path("sample.png"))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 

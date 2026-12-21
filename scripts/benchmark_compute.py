@@ -138,7 +138,7 @@ def main():
     cv2.setNumThreads(1)
     compute = ComputeConfig(args.mode, report=True)
     memory = windows_memory_reader()
-    image = load_image("sample.jpg", max_dimension=640)
+    image = load_image("sample.png", max_dimension=640)
     report = {"ort": ort.__version__, "vram_before_mib": vram(), "ram_before": memory()}
     models = Path("models")
     segmentation = models / EXPORT.filename
@@ -167,7 +167,7 @@ def main():
         report["still_ram"] = memory()
         report["still_board_vram_mib"] = vram()
     report["live"] = {
-        str(n): live(load_image("sample.jpg", max_dimension=n), compute) for n in (480, 640)
+        str(n): live(load_image("sample.png", max_dimension=n), compute) for n in (480, 640)
     }
     report["ram_final"] = memory()
     np.savez_compressed(

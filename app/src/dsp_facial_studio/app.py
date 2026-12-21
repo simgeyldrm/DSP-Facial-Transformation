@@ -49,7 +49,7 @@ def default_sample_path() -> Path:
     """Use the signal chart as the default DSP input in the standalone distribution."""
     root = Path(__file__).resolve().parents[2]
     chart = root / "signal-chart.png"
-    return chart if chart.is_file() else root / "sample.jpg"
+    return chart if chart.is_file() else root / "sample.png"
 
 
 class VerticalSliceEngine:

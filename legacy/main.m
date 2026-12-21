@@ -10,7 +10,7 @@ else
     [file, folder] = uigetfile({'*.jpg;*.jpeg;*.png', 'Image files'}, ...
                                 'Choose a face photo (Cancel = sample photo)');
     if isequal(file, 0)
-        img = imread(fullfile(fileparts(mfilename('fullpath')), '..', 'sample.jpg'));
+        img = imread(fullfile(fileparts(mfilename('fullpath')), '..', 'sample.png'));
     else
         img = imread(fullfile(folder, file));
     end

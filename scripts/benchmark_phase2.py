@@ -436,7 +436,7 @@ def run_worker(args: argparse.Namespace) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", type=Path, default=Path("sample.jpg"))
+    parser.add_argument("--image", type=Path, default=Path("sample.png"))
     parser.add_argument("--output", type=Path, default=Path("results/phase2-benchmark.json"))
     parser.add_argument("--max-dimension", type=int, default=800)
     parser.add_argument("--opencv-threads", type=int, default=1)

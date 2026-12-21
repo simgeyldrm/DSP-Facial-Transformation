@@ -19,7 +19,7 @@ from dsp_facial_studio.core.image_io import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_PATH = REPO_ROOT / "sample.jpg"
+SAMPLE_PATH = REPO_ROOT / "sample.png"
 
 
 def test_load_sample_image_conventions() -> None:
@@ -36,7 +36,7 @@ def test_load_sample_image_conventions() -> None:
 
 def test_load_sample_full_resolution() -> None:
     img = load_image(SAMPLE_PATH)
-    assert img.shape == (1440, 960, 3)
+    assert img.shape == (1536, 1024, 3)
     assert img.dtype == np.float32
 
 
@@ -99,9 +99,9 @@ def test_invalid_inputs_raise() -> None:
 @pytest.mark.parametrize(
     ("filename", "shape"),
     [
-        ("portrait.jpg", (1440, 960, 3)),
-        ("curly.jpg", (683, 1024, 3)),
-        ("dark.jpg", (1440, 960, 3)),
+        ("portrait.png", (1536, 1024, 3)),
+        ("curly.png", (1448, 1086, 3)),
+        ("dark.png", (1536, 1024, 3)),
         ("signal-chart.png", (512, 800, 3)),
     ],
 )
@@ -111,5 +111,5 @@ def test_public_sample_inventory(filename, shape):
     inventory = json.loads((REPO_ROOT / "inventory.json").read_bytes())
     assert load_image(sample).shape == shape
     assert hashlib.sha256(sample.read_bytes()).hexdigest() == inventory[f"app/{filename}"]
-    if filename == "portrait.jpg":
+    if filename == "portrait.png":
         assert sample.read_bytes() == SAMPLE_PATH.read_bytes()

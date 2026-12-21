@@ -18,7 +18,7 @@ from dsp_facial_studio.vision.onnx_provider import (
 from dsp_facial_studio.vision.segmentation import ClassicalSegmentationProvider
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_PATH = REPO_ROOT / "sample.jpg"
+SAMPLE_PATH = REPO_ROOT / "sample.png"
 
 
 def _assert_canonical_masks(masks: SegmentationMasks, expected_shape: tuple[int, int]) -> None:
@@ -69,7 +69,7 @@ def test_segmentation_contracts_exclusions_and_feathering() -> None:
 
 
 def test_regression_no_lipstick_on_chin_and_bilateral_hair_on_sample() -> None:
-    """Regression check against legacy MATLAB smokeTest defects on sample.jpg."""
+    """Regression check against legacy MATLAB smokeTest defects on sample.png."""
     img = load_image(SAMPLE_PATH, max_dimension=800)
     seg = ClassicalSegmentationProvider()
 
@@ -90,7 +90,7 @@ def test_regression_no_lipstick_on_chin_and_bilateral_hair_on_sample() -> None:
     assert abs(lip_cy - mouth_y) < 0.25 * iod
     assert lip_cy < chin_y - 0.25 * iod
 
-    # 2. sample.jpg genuinely has hair on both left and right sides of the face:
+    # 2. sample.png genuinely has hair on both left and right sides of the face:
     # verify bilateral hair coverage and clean outer-corner background preservation.
     face_cx = geom.bbox[0] + 0.5 * geom.bbox[2]
     hair_bin = masks.hair > 0.5

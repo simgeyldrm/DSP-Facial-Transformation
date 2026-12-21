@@ -24,7 +24,7 @@ from dsp_facial_studio.effects.expressions import GeometricEffect, GeometryParam
 from dsp_facial_studio.effects.glasses import EyeAnchors, GlassesSettings, render_glasses
 from dsp_facial_studio.still_session import StillImageSession
 
-SAMPLE = Path("sample.jpg")
+SAMPLE = Path("sample.png")
 BLACK, GOLD = (entry.identifier for entry in GLASSES_PRESETS)
 
 

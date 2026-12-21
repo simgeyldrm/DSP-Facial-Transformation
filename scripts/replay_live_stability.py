@@ -148,7 +148,7 @@ def main():
             recipe="gold" if args.gold_only else "black_and_lipstick",
         )
         for size in (480, 640):
-            image = load_image(Path("sample.jpg"), max_dimension=size)
+            image = load_image(Path("sample.png"), max_dimension=size)
             current = snapshot(image, 0, 0)
             first = analyzer.analyze(current, recipe.needs_lips)
             output.setdefault("first_analysis_ms", first.total_ms)

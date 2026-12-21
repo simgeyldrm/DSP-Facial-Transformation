@@ -121,16 +121,16 @@ class StillStudio(QWidget):
         self.open_button.clicked.connect(self.open_dialog)
         self.sample_button = QPushButton("Load sample")
         samples = sample.parent
-        if sample.name == "sample.jpg" and (samples / "app" / "signal-chart.png").is_file():
+        if sample.name == "sample.png" and (samples / "app" / "signal-chart.png").is_file():
             samples = samples / "app"
         chart = samples / "signal-chart.png"
-        if chart.is_file() and (samples / "portrait.jpg").is_file():
-            self._sample = samples / "portrait.jpg"
+        if chart.is_file() and (samples / "portrait.png").is_file():
+            self._sample = samples / "portrait.png"
             menu = QMenu(self.sample_button)
             for title, filename in (
-                ("Portrait 01 \u2014 Natural", "portrait.jpg"),
-                ("Portrait 03 \u2014 Curly Hair", "curly.jpg"),
-                ("Portrait 07 \u2014 Dark Hair", "dark.jpg"),
+                ("Portrait 01 \u2014 Natural", "portrait.png"),
+                ("Portrait 03 \u2014 Curly", "curly.png"),
+                ("Portrait 07 \u2014 Dark", "dark.png"),
                 ("Signal Chart", "signal-chart.png"),
             ):
                 path = samples / filename

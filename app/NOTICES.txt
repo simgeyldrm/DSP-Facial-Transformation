@@ -1,18 +1,6 @@
-Public samples | CC0 1.0 Universal
-https://creativecommons.org/publicdomain/zero/1.0/
-
-Portrait 01 - Natural (portrait.jpg) by Kristin Hardwick
-https://stocksnap.io/photo/woman-business-3WCJNINSRD
-SHA-256 4b276e5c6e468c8bed047e752ca71bea9c6b0768fb411bb6a8f6d9c8e2702acc
-
-Portrait 03 - Curly Hair (curly.jpg) by jonas.svidras
-https://www.flickr.com/photos/140330936@N02/40961572442
-SHA-256 4568fbf5033bb343df63d34d01f81bd29996799b606620f54a16e49841cb47ea
-
-Portrait 07 - Dark Hair (dark.jpg) by Candace McDaniel
-https://stocksnap.io/photo/woman-model-CRHFNXOZMG
-SHA-256 bc35236979ca3e3947feb47cb780852861d856f5370d7a6118ca76c40b1aa965
-No model release or endorsement is implied.
+Public samples | AI-generated portraits
+Portrait 01 Natural, Portrait 03 Curly and Portrait 07 Dark are fictional adult portraits produced with OpenAI image generation from text alone. No reference photographs were supplied. Do not represent these images as human-made. They are not CC0 stock photographs. See SYNTHETIC-SAMPLES.md for hashes, terms and historical credits.
+Signal Chart is project artwork. No endorsement is implied.
 
 YuNet (Shiqi Yu, 2020) uses MIT. See notices/YuNet-MIT.txt.
 MediaPipe face landmarks (Google, ONNX conversion by Yakhyokhuja Valikhujaev),

@@ -9,7 +9,7 @@
 ![Actual setup wizard with the smaller CPU profile selected](images/setup-cpu.png)
 
 4. Review the license and publisher terms. If acceptable, tick the agreement box, leave the desktop shortcut enabled and choose **Install**. Wait until Setup reports completion. Installation does not update drivers.
-5. Open **DSP Facial Studio Online** from the desktop. If the shortcut is absent, open **DSP Facial Studio.exe** inside the installation folder. Use **Load sample** and choose **Portrait 01 — Natural**. For curls choose **Portrait 03 — Curly Hair**. For the showcase choose **Portrait 07 — Dark Hair**. To inspect filtering, open **Signal Chart**.
+5. Open **DSP Facial Studio Online** from the desktop. If the shortcut is absent, open **DSP Facial Studio.exe** inside the installation folder. Use **Load sample** and choose **Portrait 01 — Natural**. For curls choose **Portrait 03 — Curly**. For dark hair choose **Portrait 07 — Dark**. To inspect filtering, open **Signal Chart**.
 
 ## Removal or switching profiles
 
@@ -20,3 +20,5 @@ Save your work outside the program folder. Close Studio, reopen the same install
 Developers can use CPython 3.11 on Windows x64 and the Microsoft .NET Framework compiler at %WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe. Run `python -I -B build.py` from the extracted root in a separate working copy. The script verifies inventory.json before compiling and writes a new executable and checksum under dist. Build timestamps can change hashes. Review changes and regenerate release checksums before distribution.
 
 [Turkish manual](Kullanim-Kilavuzu.pdf) · [Troubleshooting](TROUBLESHOOTING.md)
+
+The three demonstration portraits are AI-generated from text. Signal Chart is project artwork.

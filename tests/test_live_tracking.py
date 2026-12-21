@@ -71,7 +71,7 @@ def test_fast_motion_bypasses_most_of_the_smoothing_lag():
 
 
 def test_face_relative_gate_keeps_consistent_lighting_and_motion():
-    image = load_image(Path(__file__).resolve().parents[1] / "sample.jpg", max_dimension=480)
+    image = load_image(Path(__file__).resolve().parents[1] / "sample.png", max_dimension=480)
 
     class PortraitGeometry(ManualGeometryProvider):
         def detect(self, rgb, *, manual_box=None):

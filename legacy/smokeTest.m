@@ -1,9 +1,9 @@
 function smokeTest()
 root = fileparts(mfilename('fullpath'));
-img = im2double(imread(fullfile(root, '..', 'sample.jpg')));
+img = im2double(imread(fullfile(root, '..', 'sample.png')));
 scale = 800 / max(size(img,1), size(img,2));
 img = min(max(imresize(img, scale), 0), 1);
-face = detectFace(img, [138 81 171 238]); % Portrait 01, 800 px working image
+face = detectFace(img, [162 246 221 309]); % Portrait 01, 800 px working image
 catalog = productCatalog();
 makeup = applyLipstick(img, face, catalog.lipstick(1).color, 0.85);
 makeup = applyEyeshadow(makeup, face, catalog.eyeshadow(1).color, 0.6);

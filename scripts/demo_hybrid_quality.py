@@ -173,7 +173,7 @@ def annotation_scores(manifest, source, image, masks):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sample", type=Path, default=Path("sample.jpg"))
+    parser.add_argument("--sample", type=Path, default=Path("sample.png"))
     parser.add_argument("--output", type=Path, default=Path("results/phase4f1"))
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--preset", default="hair.honey-blonde")
